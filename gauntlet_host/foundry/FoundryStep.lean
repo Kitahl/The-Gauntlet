@@ -50,6 +50,15 @@ private def enrich (g : MVarId) (ledger : Ledger) (limit : Nat)
     if project && ty.isAppOfArity ``And 2 then
       pending := pending.push (``And.left, ← mkAppM ``And.left #[v])
       pending := pending.push (``And.right, ← mkAppM ``And.right #[v])
+    -- Process each ordered pair when its later fact arrives. Only
+    -- nondependent arrows with an exact domain can grow the closure.
+    if chain then
+      for j in [:i] do
+        let (other, w) := facts[j]!
+        if ty.isArrow && ty.bindingDomain! == other then
+          pending := pending.push (`forward, mkApp v w)
+        if i != j+1 && other.isArrow && other.bindingDomain! == ty then
+          pending := pending.push (`forward, mkApp w v)
     for (action, value) in pending do
       if (← ledger.get).size ≥ limit then break
       let result ← inferType value
@@ -72,14 +81,19 @@ partial def run (opts : Array Name) (frozen : List Name) (adaptive : Bool)
   for decl in locals do
     if decl.isImplementationDetail then continue
     let st ← saveState
+    let idx := (← ledger.get).size
     try
       let matched ← goal.withContext do isDefEq (← goal.getType) decl.type
       if matched then
+        if idx ≥ limit then throwError "local fuel exhausted"
+        ledger.modify (·.push ⟨`localFact, "used"⟩)
         goal.assign decl.toExpr
         setGoals more
         run opts frozen adaptive limit ledger
         return
-    catch _ => pure ()
+    catch _ =>
+      if idx < (← ledger.get).size then
+        ledger.modify (·.set! idx ⟨`localFact,"backtracked"⟩)
     st.restore
   let curr ← goal.withContext do instantiateMVars (← goal.getType)
   let ranked ← if adaptive then rank opts curr else pure frozen
