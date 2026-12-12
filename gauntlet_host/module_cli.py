@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sys
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -174,6 +175,32 @@ def _release_projection(root: Path, task_id: str) -> dict[str, Any]:
         "verdict": verdict.value,
         "release_eligible": verdict.value == "CLEARED",
         "detail": detail,
+    }
+
+
+def _exact_scope_projection(
+    task: dict[str, Any], obligation: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Expose only the registered requirement, never unrelated private metadata."""
+    from egrt_types import EXACT_REQUIREMENT_KEY, exact_evidence_binding
+
+    task_meta = task.get("metadata", {})
+    metadata = obligation.get("metadata", {})
+    if not isinstance(task_meta, dict) or not isinstance(metadata, dict):
+        return {"status": "INVALID_REQUIREMENT"}
+    if (
+        EXACT_REQUIREMENT_KEY not in metadata
+        and task_meta.get("exact_evidence_required", False) is False
+    ):
+        return None
+    try:
+        binding = exact_evidence_binding(task, obligation, obligation.get("required_module"))
+    except (TypeError, ValueError):
+        return {"status": "MISSING_OR_INVALID_REQUIREMENT"}
+    return {
+        "status": "REGISTERED_REQUIREMENT_ONLY",
+        "binding": binding,
+        **metadata[EXACT_REQUIREMENT_KEY],
     }
 
 
@@ -389,6 +416,9 @@ def _obligation_projection(
             ),
         },
     }
+    exact_scope = _exact_scope_projection(task, match)
+    if exact_scope is not None:
+        projection["exact_evidence"] = exact_scope
     return _bind_content_hash(projection)
 
 
@@ -710,7 +740,12 @@ def _build_task_context(
         if isinstance(row, dict) and row.get("obligation_id")
     }
 
+    if isinstance(gate_rows, list) and len(states) != sum(
+        isinstance(row, dict) and bool(row.get("obligation_id")) for row in gate_rows
+    ):
+        raise AdapterError("FOIL_GATE_DUPLICATE", "Ambiguous canonical obligation state")
     uncertainties: list[LoadBearingUncertainty] = []
+    obligation_ids: set[str] = set()
     claim_kinds: set[ClaimKind] = set()
     for row in task.get("obligations", []):
         if not isinstance(row, dict):
@@ -729,6 +764,11 @@ def _build_task_context(
                 "FOIL_OBLIGATION_INVALID",
                 "load-bearing obligation is missing obligation_id",
             )
+        if len(obligation_id) > 256 or any(ord(c) < 32 for c in obligation_id):
+            raise AdapterError("FOIL_OBLIGATION_INVALID", "Invalid obligation identifier")
+        if obligation_id in obligation_ids:
+            raise AdapterError("FOIL_OBLIGATION_DUPLICATE", "Ambiguous canonical obligation")
+        obligation_ids.add(obligation_id)
         claim_kind = _obligation_claim_kind(row, ClaimKind)
         claim_kinds.add(claim_kind)
         gate = states.get(obligation_id, {})
@@ -899,24 +939,37 @@ def _minimum_bundle(
     available: tuple[str, ...],
 ) -> tuple[list[str], list[dict[str, Any]]]:
     available_set = set(available)
-    selected: list[str] = []
+    preferred: list[str] = []
+    supported: list[list[str]] = []
     missing: list[dict[str, Any]] = []
     for group in requirements:
         acceptable = group["acceptable_capabilities"]
-        chosen = next(
-            (item for item in acceptable if item in available_set),
-            None,
-        )
-        if chosen is None:
+        matches = [cap for cap in acceptable if cap in available_set]
+        if not matches:
             missing.append(
-                {
-                    "requirement": group["requirement"],
-                    "acceptable_capabilities": list(acceptable),
-                }
+                {"requirement": group["requirement"], "acceptable_capabilities": list(acceptable)}
             )
-        elif chosen not in selected:
-            selected.append(chosen)
-    return selected, missing
+            continue
+        supported.append(matches)
+        for cap in matches:
+            if cap not in preferred:
+                preferred.append(cap)
+    if not supported:
+        return [], missing
+    # Catalog is a fixed small set of semantic capabilities. Exhaust the
+    # cardinality tiers, breaking ties by the registered route preference.
+    for n in range(1, len(preferred) + 1):
+        winners = []
+        for bundle in combinations(preferred, n):
+            actual = set(bundle)
+            if all(any(c in actual for c in group) for group in supported):
+                penalty = sum(
+                    next(i for i, c in enumerate(group) if c in actual) for group in supported
+                )
+                winners.append((penalty, bundle))
+        if winners:
+            return list(min(winners)[1]), missing
+    raise AssertionError("supported groups were not covered")
 
 
 def _foil_route(
@@ -926,7 +979,7 @@ def _foil_route(
     *,
     snapshot_source: str = "RUNTIME_REPORTED_TOOL_DEFINITIONS",
 ) -> dict[str, Any]:
-    from foil_policy import RuntimePolicyV2
+    from foil_policy import CLAIM_VERIFIER, RuntimePolicyV2
 
     if task.get("active") is not True or task.get("released") is not False:
         raise AdapterError(
@@ -938,6 +991,19 @@ def _foil_route(
     requirements = _capability_requirements(decision)
     available = snapshot["available_capabilities"]
     selected, missing = _minimum_bundle(requirements, available)
+
+    obligation_checks = []
+    for item in decision.unresolved_uncertainties:
+        verifier = CLAIM_VERIFIER[item.claim_kind].value
+        choices = [cap for cap in _VERIFIER_CAPABILITIES[verifier] if cap in available]
+        obligation_checks.append(
+            {
+                "obligation_id": item.label,
+                "verifier": verifier,
+                "suggested_capabilities": [cap for cap in choices if cap in selected],
+                "state": "CHECK_NEEDED" if choices else "CAPABILITY_MISSING",
+            }
+        )
 
     document = _foil_base_document(str(task["task_id"]))
     document.update(
@@ -971,6 +1037,7 @@ def _foil_route(
                 "tool_count": snapshot["tool_count"],
                 "tool_manifest_hash": snapshot["tool_manifest_hash"],
             },
+            "obligation_checks": obligation_checks,
             "capability_requirements": requirements,
             "minimum_capability_bundle": selected,
             "capability_bundle_complete": not missing,

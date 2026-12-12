@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import ast
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -21,7 +21,7 @@ TOOLS = REPO / "tools"
 TASKS = REPO / ".egrt" / "state" / "runtime" / "tasks"
 EVENTS = REPO / ".egrt" / "state" / "runtime" / "events"
 RECEIPTS = REPO / ".egrt" / "state" / "runtime" / "receipts"
-TARGET_PROMPT = "Use gauntlet_task_status"
+TARGET_PROMPT = "Use gauntlet_task_status_compact"
 TARGET_CALL_ID = "call-phase5-status"
 
 
@@ -77,7 +77,8 @@ def _source_boundary() -> None:
 
 
 def _create_task() -> str:
-    subprocess.run(["rm", "-rf", ".egrt"], cwd=REPO, check=True)
+    if (REPO / ".egrt").exists():
+        raise RuntimeError("Use a fresh fixture worktree without runtime state")
     task = _json_run(
         [
             sys.executable,
@@ -139,7 +140,7 @@ def _has_target_tool_result(body: dict[str, Any]) -> bool:
 def _exposes_status_tool(body: dict[str, Any]) -> bool:
     return any(
         isinstance(tool, dict)
-        and tool.get("function", {}).get("name") == "gauntlet_task_status"
+        and tool.get("function", {}).get("name") == "gauntlet_task_status_compact"
         for tool in body.get("tools", [])
     )
 
@@ -236,7 +237,7 @@ class Phase5Handler(BaseHTTPRequestHandler):
             "id": TARGET_CALL_ID,
             "type": "function",
             "function": {
-                "name": "gauntlet_task_status",
+                "name": "gauntlet_task_status_compact",
                 "arguments": "{}",
             },
         }
@@ -405,7 +406,7 @@ def _tool_request(requests: list[dict[str, Any]]) -> dict[str, Any]:
     for request in requests:
         if _has_target_prompt(request) and _exposes_status_tool(request):
             return request
-    raise AssertionError("no target model request exposed gauntlet_task_status")
+    raise AssertionError("no target model request exposed gauntlet_task_status_compact")
 
 
 def _result_request(requests: list[dict[str, Any]]) -> dict[str, Any]:
@@ -432,6 +433,7 @@ def main() -> None:
             environment.update(
                 {
                     "HOME": str(home),
+                    "USERPROFILE": str(home),
                     "HERMES_YOLO_MODE": "1",
                     "HERMES_ACCEPT_HOOKS": "1",
                     "HERMES_INTERACTIVE": "1",
@@ -442,7 +444,7 @@ def main() -> None:
                     sys.executable,
                     "-m",
                     "gauntlet_host.launcher",
-                    "Use gauntlet_task_status, then report that status was observed.",
+                    "Use gauntlet_task_status_compact, then report that status was observed.",
                     "--task-id",
                     task_id,
                     "--model",
@@ -465,14 +467,17 @@ def main() -> None:
             print(completed.stdout, end="")
             if completed.stderr:
                 print(completed.stderr, file=sys.stderr, end="")
-            assert completed.returncode == 0
+            assert completed.returncode == 2
             result = json.loads(completed.stdout)
 
-            assert result["status"] == "OK"
-            assert result["event"] == "worker.turn_completed"
+            assert result["worker_status"] == "OK"
+            assert result["worker_event"] == "worker.turn_completed"
             assert result["task_id"] == task_id
-            assert result["payload"]["final_response"] == "phase5 status observed"
-            assert result["payload"]["usage"]["api_calls"] == 2
+            assert result["final_response"] == "phase5 status observed"
+            assert result["release_gate_verdict"] == "UNKNOWN"
+            assert result["accepted"] is False
+            assert result["task_release_performed"] is False
+            assert sum(_has_target_prompt(req) for req in server.chat_requests) == 2
 
             tool_request = _tool_request(server.chat_requests)
             result_request = _result_request(server.chat_requests)
@@ -480,7 +485,7 @@ def main() -> None:
                 item["function"]["name"]
                 for item in tool_request.get("tools", [])
             }
-            assert {"gauntlet_task_status", "gauntlet_release_status"} <= names
+            assert {"gauntlet_task_status_compact", "gauntlet_release_status"} <= names
             tool_messages = [
                 message
                 for message in result_request.get("messages", [])
@@ -489,12 +494,12 @@ def main() -> None:
             assert len(tool_messages) == 1
             status = json.loads(tool_messages[0]["content"])
             assert status["schema"] == "gauntlet.adapter.v1"
-            assert status["action"] == "task-status"
+            assert status["action"] == "task-status-compact"
             assert status["status"] == "OK"
             assert status["task_id"] == task_id
-            assert status["task"]["task_id"] == task_id
-            assert status["release"]["verdict"] == "UNKNOWN"
-            assert status["release"]["release_eligible"] is False
+            assert status["compact_status"]["task_id"] == task_id
+            assert status["compact_status"]["release_verdict"] == "UNKNOWN"
+            assert status["compact_status"]["released"] is False
             assert status["read_only"] is True
             assert status["mutation_performed"] is False
             assert all(value is False for value in status["authority"].values())

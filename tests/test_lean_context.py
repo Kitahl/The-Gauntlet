@@ -181,7 +181,19 @@ class LeanContextTests(unittest.TestCase):
                     "required_verifier_ids",
                     "missing_capability_ids",
                     "should_stop",
+                    "obligation_checks",
                 },
+            )
+            checks = context.route_capsule()["obligation_checks"]
+            expanded = [
+                {"obligation_id": ident, **checks["profiles"][index]}
+                for ident, index in checks["rows"]
+            ]
+            self.assertEqual(expanded, context.foil_route["obligation_checks"])
+            self.assertEqual(len(expanded), 32)
+            self.assertEqual(
+                {row["obligation_id"] for row in expanded},
+                {f"obl-token-{index:02d}" for index in range(32)},
             )
             metrics = context.capsule_metrics()
             self.assertLessEqual(metrics["route_estimated_tokens"], 512)

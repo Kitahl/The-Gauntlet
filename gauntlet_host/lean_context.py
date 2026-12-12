@@ -687,6 +687,22 @@ class LeanContext:
         )
 
     def route_capsule(self) -> dict[str, Any]:
+        try:
+            checks = foil_bridge.lean_obligation_checks(self.foil_route, self.compact_status)
+        except foil_bridge.FoilRouteBridgeError as exc:
+            raise LeanContextError(exc.code, exc.message) from exc
+        # Keep one explicit row per pending ID, sharing only the repeated advice.
+        # The full uncompressed route stays in its content-addressed record.
+        profiles: list[dict[str, Any]] = []
+        profile_index: dict[str, int] = {}
+        check_rows: list[list[Any]] = []
+        for check in checks:
+            profile = {key: check[key] for key in ("verifier", "suggested_capabilities", "state")}
+            key = _canonical_json(profile)
+            if key not in profile_index:
+                profile_index[key] = len(profiles)
+                profiles.append(profile)
+            check_rows.append([check["obligation_id"], profile_index[key]])
         missing: list[str] = []
         for row in self.foil_route.get("missing_capabilities", []):
             if not isinstance(row, dict):
@@ -700,6 +716,7 @@ class LeanContext:
             "primary_mode": self.foil_route["primary_effort_mode"],
             "selected_capability_ids": self.foil_route["minimum_capability_bundle"],
             "required_verifier_ids": self.foil_route["required_verifiers"],
+            "obligation_checks": {"profiles": profiles, "rows": check_rows},
             "missing_capability_ids": missing,
             "should_stop": self.foil_route["should_stop"],
         }
@@ -758,7 +775,13 @@ class LeanContext:
             + "\nParent-prefetched canonical status is current for this turn. "
             + operating_text
             + " required_module is deterministic "
-            + "host routing. The FOIL route is advisory and has no canonical authority.\n"
+            + "host routing. The FOIL route is advisory and has no canonical authority. "
+            + "Missing tools or native results leave named obligations open; "
+            + "tool availability is not permission. "
+            + "The capability snapshot describes the parent manifest, "
+            + "not every governed worker tool. "
+            + "Each obligation_checks row is [obligation ID, zero-based index into profiles]. "
+            + "Every row remains pending until its native check is accepted.\n"
             + "runtime_profile="
             + profile_name
             + "\n"

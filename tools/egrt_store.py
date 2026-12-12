@@ -118,33 +118,54 @@ class RuntimeStore:
         return body
 
     def task_for_obligation(self, obligation_id: str) -> str | None:
+        # Legacy inference is only safe when exactly one integrity-checked task
+        # has exactly one such obligation. Exact receipts require an explicit task.
+        matches = []
         for path in self.tasks.glob("*.json"):
-            try:
-                task = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            task = self.read_task(path.stem)
+            if task is None or task.get("task_id") != path.stem:
                 continue
-            if any(row.get("obligation_id") == obligation_id for row in task.get("obligations", [])):
-                return str(task.get("task_id") or path.stem)
-        return None
+            for row in task.get("obligations", []):
+                if isinstance(row, dict) and row.get("obligation_id") == obligation_id:
+                    matches.append(path.stem)
+        return matches[0] if len(matches) == 1 else None
 
     def write_receipt(self, receipt: Receipt) -> Path:
         body = json.loads(canonical_json(receipt))
         # Every stored receipt must name the task it gates, so the release gate can
         # reject receipts belonging to a different task instead of trusting any
         # receipt that happens to share an obligation id.
+        if receipt.evidence_binding is not None and not receipt.task_id:
+            raise ValueError("exact evidence receipt requires explicit task_id")
         task_id = receipt.task_id or self.task_for_obligation(receipt.obligation_id)
         body["task_id"] = task_id
         body["stored_at"] = utcnow()
         body["seq"] = self.next_seq()
         body["content_hash"] = digest(body)
-        path = self._write(self.receipts / f"{receipt.receipt_id}.json", body)
+        # An existing receipt is immutable, including across separate processes.
+        with self.lock("receipt-write"):
+            path = self.receipts / f"{receipt.receipt_id}.json"
+            if path.exists():
+                raise ValueError("duplicate receipt_id")
+            self._write(path, body)
         # Structured events let Gauntlet monitor release/evidence state without
         # persisting raw prompts or raw tool outputs.
-        self.append_event(RuntimeEvent(
-            event_id=new_id("evt"), event_type="receipt.written", component=receipt.module,
-            task_id=task_id, payload_hash=body["content_hash"], timestamp=utcnow(),
-            metadata={"receipt_id": receipt.receipt_id, "obligation_id": receipt.obligation_id, "verdict": receipt.verdict.value, "action": receipt.action},
-        ))
+        self.append_event(
+            RuntimeEvent(
+                event_id=new_id("evt"),
+                event_type="receipt.written",
+                component=receipt.module,
+                task_id=task_id,
+                payload_hash=body["content_hash"],
+                timestamp=utcnow(),
+                metadata={
+                    "receipt_id": receipt.receipt_id,
+                    "obligation_id": receipt.obligation_id,
+                    "verdict": receipt.verdict.value,
+                    "action": receipt.action,
+                },
+            )
+        )
         self.append_event(RuntimeEvent(
             event_id=new_id("evt"), event_type="obligation.state", component=receipt.module,
             task_id=task_id, payload_hash=body["content_hash"], timestamp=utcnow(),
@@ -176,7 +197,7 @@ class RuntimeStore:
             body = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        if require_integrity and not verify_content_hash(body):
+        if not isinstance(body, dict) or (require_integrity and not verify_content_hash(body)):
             return None
         return body
 
@@ -187,7 +208,7 @@ class RuntimeStore:
                 row = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            if row.get("obligation_id") != obligation_id:
+            if not isinstance(row, dict) or row.get("obligation_id") != obligation_id:
                 continue
             if valid_only and not verify_content_hash(row):
                 continue

@@ -195,7 +195,11 @@ class HookPayloadTests(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp())
 
     def _env(self):
-        return patch.dict("os.environ", {"EGR_FOIL_PROFILE_DIR": str(self.home)}, clear=False)
+        return patch.dict(
+            "os.environ",
+            {"EGR_FOIL_PROFILE_DIR": str(self.home), "CLAUDE_PROJECT_DIR": str(self.home)},
+            clear=False,
+        )
 
     def test_hook_output_is_bounded(self):
         with self._env():

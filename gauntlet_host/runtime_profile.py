@@ -339,7 +339,7 @@ def _render_config(config: dict[str, Any]) -> str:
 def _atomic_write(path: Path, content: str) -> None:
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        temporary.write_text(content, encoding="utf-8")
+        temporary.write_text(content, encoding="utf-8", newline="\n")
         _secure_file(temporary)
         os.replace(temporary, path)
         _secure_file(path)
@@ -356,13 +356,13 @@ def _atomic_write(path: Path, content: str) -> None:
 
 def _write_if_changed(path: Path, content: str) -> None:
     try:
-        existing = path.read_text(encoding="utf-8") if path.exists() else None
+        existing = path.read_bytes() if path.exists() else None
     except OSError as exc:
         raise RuntimeProfileError(
             "RUNTIME_FILE_UNREADABLE",
             f"cannot read Gauntlet runtime file {path}: {exc}",
         ) from exc
-    if existing != content:
+    if existing != content.encode("utf-8"):
         _atomic_write(path, content)
     else:
         _secure_file(path)

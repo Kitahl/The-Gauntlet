@@ -476,6 +476,7 @@ def main(argv: list[str] | None = None) -> int:
                 "primary_mode",
                 "selected_capability_ids",
                 "required_verifier_ids",
+                "obligation_checks",
                 "missing_capability_ids",
                 "should_stop",
             }
@@ -485,6 +486,13 @@ def main(argv: list[str] | None = None) -> int:
             assert route_record.is_file()
             route = json.loads(route_record.read_text(encoding="utf-8"))
             assert route["content_hash"] == first_lean["route_capsule"]["route_hash"]
+            compact_checks = first_lean["route_capsule"]["obligation_checks"]
+            assert compact_checks["rows"] == [[obligation_id, 0]]
+            assert route["obligation_checks"] == [
+                {"obligation_id": obligation_id, **compact_checks["profiles"][0]}
+            ]
+            assert '"obligation_checks"' in first_user[0]
+            assert obligation_id in first_user[0]
             assert route["capability_snapshot"]["source"] == (
                 "PARENT_COMPILED_GAUNTLET_STATUS_MANIFEST"
             )

@@ -7,7 +7,9 @@ outer tool/command boundary rather than silently hidden inside this runtime.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +19,16 @@ from pathlib import Path
 from typing import Any
 
 from egrt_store import RuntimeStore, new_id, utcnow
-from egrt_types import EvidenceClass, EvidenceRef, Receipt, Verdict, digest, text_digest
+from egrt_types import (
+    ArtifactRef,
+    EvidenceClass,
+    EvidenceRef,
+    Receipt,
+    Verdict,
+    digest,
+    exact_evidence_binding,
+    text_digest,
+)
 
 
 @dataclass(frozen=True)
@@ -163,6 +174,19 @@ def _as_text(value: str | bytes | None) -> str:
     return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value
 
 
+def _test_count(kind: str, stdout: str, stderr: str) -> int | None:
+    """Count runner-reported outcomes, excluding skipped and uncollected tests."""
+    output = re.sub(r"\x1b\[[0-9;]*m", "", stdout + "\n" + stderr)
+    if kind == "python-unittest":
+        runs = re.findall(r"(?m)^Ran (\d+) tests? in ", output)
+        if len(runs) == 1:
+            skipped = sum(map(int, re.findall(r"\bskipped=(\d+)\b", output)))
+            return max(0, int(runs[0]) - skipped)
+    if kind == "pytest":
+        return sum(map(int, re.findall(r"\b(\d+) (?:passed|failed|xpassed|xfailed)\b", output)))
+    return None
+
+
 def run_check(root: Path, check: VerificationCheck) -> dict[str, Any]:
     allowed, reason = _command_shape_allowed(check)
     if not allowed:
@@ -189,6 +213,7 @@ def run_check(root: Path, check: VerificationCheck) -> dict[str, Any]:
         "kind": check.kind,
         "verdict": verdict.value,
         "exit_code": proc.returncode,
+        "executed_test_count": _test_count(check.kind, proc.stdout, proc.stderr),
         "expected_exit": check.expected_exit,
         "elapsed_seconds": time.monotonic() - started,
         "stdout_hash": text_digest(proc.stdout),
@@ -197,12 +222,11 @@ def run_check(root: Path, check: VerificationCheck) -> dict[str, Any]:
     }
 
 
-def run_plan(root: Path, plan: VerificationPlan) -> tuple[Receipt, dict[str, Any]]:
-    store = RuntimeStore(root)
-    results = [run_check(root, check) for check in plan.checks]
+def _evaluate_plan(root: Path, plan: VerificationPlan) -> tuple[Verdict, dict, list[str]]:
     by_id = {c.check_id: c for c in plan.checks}
     if len(by_id) != len(plan.checks):
         raise ValueError("verification check IDs must be unique")
+    results = [run_check(root, check) for check in plan.checks]
     mandatory = [r for r in results if by_id[r["check_id"]].mandatory]
     if any(r["verdict"] == Verdict.ISSUE.value for r in mandatory):
         verdict = Verdict.ISSUE
@@ -227,6 +251,13 @@ def run_plan(root: Path, plan: VerificationPlan) -> tuple[Receipt, dict[str, Any
     for row in mandatory:
         if row["verdict"] in (Verdict.UNAVAILABLE.value, Verdict.UNKNOWN.value):
             unresolved.append(f"{row['check_id']}: {row.get('reason', row['verdict'])}")
+    return verdict, result, unresolved
+
+
+def run_plan(root: Path, plan: VerificationPlan) -> tuple[Receipt, dict[str, Any]]:
+    store = RuntimeStore(root)
+    verdict, result, unresolved = _evaluate_plan(root, plan)
+    coverage = result["coverage"]
     receipt = Receipt(
         receipt_id=new_id("rcpt"), module="power", obligation_id=plan.obligation_id,
         verdict=verdict, action="verification-plan", input_hash=digest(plan), output_hash=digest(result),
@@ -237,3 +268,200 @@ def run_plan(root: Path, plan: VerificationPlan) -> tuple[Receipt, dict[str, Any
     store.write_named_state("power", plan.plan_id, result)
     store.write_receipt(receipt)
     return receipt, result
+
+
+def run_bound_plan(
+    root: Path, plan: VerificationPlan, *, task_id: str
+) -> tuple[Receipt, dict[str, Any]]:
+    """Opt-in exact native file check; the owner must register the exact plan first.
+
+    The canonical verifier string is power_runtime:<digest(plan)>. Never derive
+    a fresh binding at receipt-write time. Caller still needs ordinary Power
+    execution authorization; this function adds no tool permissions. A stable
+    artifact snapshot is required; this is not a concurrent mutation sandbox.
+    """
+    root = root.resolve()
+    store = RuntimeStore(root)
+    task = store.read_task(task_id)
+    if (
+        task is None
+        or task.get("task_id") != task_id
+        or not task.get("active")
+        or task.get("released")
+    ):
+        raise ValueError("exact plan requires an active canonical task")
+    rows = [
+        row
+        for row in task.get("obligations", [])
+        if isinstance(row, dict) and row.get("obligation_id") == plan.obligation_id
+    ]
+    if (
+        len(rows) != 1
+        or rows[0].get("kind") != "ENGINEERING"
+        or rows[0].get("required_module") != "power"
+    ):
+        raise ValueError("exact plan requires one Power-owned engineering obligation")
+    obligation = rows[0]
+    binding = exact_evidence_binding(task, obligation, "power")
+    scope = obligation["metadata"]["exact_evidence"]
+    verifier = "power_runtime:" + digest(plan)
+    if (
+        scope["verifier"] != verifier
+        or scope["target"] != plan.system_boundary
+        or obligation["claim"] != plan.claim
+    ):
+        raise ValueError("native plan does not match the registered exact requirement")
+    target = root / scope["target"]
+    if Path(scope["target"]).is_absolute() or not target.resolve().is_relative_to(root):
+        raise ValueError("exact file target must be inside the verification root")
+
+    def observed_revision() -> str | None:
+        try:
+            if not target.resolve().is_relative_to(root) or not target.is_file():
+                return None
+            return hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    started = utcnow()
+    before = observed_revision()
+    expected = scope["artifact_revision"]
+    if before != expected:
+        verdict, result, unresolved = (
+            Verdict.UNKNOWN,
+            {"plan_id": plan.plan_id, "checks": []},
+            ["missing-or-stale-target-before-check"],
+        )
+        after = before
+    else:
+        verdict, result, unresolved = _evaluate_plan(root, plan)
+        for spec, row in zip(plan.checks, result["checks"], strict=True):
+            if (spec.mandatory and spec.kind in {"python-unittest", "pytest"}
+                    and "exit_code" in row and not row.get("executed_test_count")):
+                unresolved.append(f"{spec.check_id}: no executed tests reported")
+                verdict = Verdict.UNKNOWN
+        after = observed_revision()
+        if after != before:
+            verdict = Verdict.UNKNOWN
+            unresolved.append("target-changed-during-verification")
+        # Incomplete checks do not constitute a conclusive result about this scope.
+        if unresolved and verdict == Verdict.ISSUE:
+            verdict = Verdict.UNKNOWN
+    result.update(
+        {
+            "verdict": verdict.value,
+            "task_id": task_id,
+            "obligation_id": plan.obligation_id,
+            "evidence_binding": binding,
+            "target": scope["target"],
+            "revision_before": before,
+            "revision_after": after,
+            "verifier": verifier,
+            "unresolved": unresolved,
+            "check_manifest": [
+                {
+                    "check_id": c.check_id,
+                    "kind": c.kind,
+                    "mandatory": c.mandatory,
+                    "expected_exit": c.expected_exit,
+                }
+                for c in plan.checks
+            ],
+        }
+    )
+    evidence = ()
+    if before == expected and after == expected:
+        evidence = (
+            EvidenceRef(
+                EvidenceClass.MEASURED,
+                artifact=ArtifactRef(locator=scope["target"], version=expected, sha256=expected),
+                claim=obligation["claim"],
+                verifier=verifier,
+                metadata={"coverage": result.get("coverage", {})},
+            ),
+        )
+    receipt = Receipt(
+        new_id("rcpt"),
+        "power",
+        plan.obligation_id,
+        verdict,
+        "exact-verification-plan",
+        digest(plan),
+        output_hash=digest(result),
+        evidence=evidence,
+        verifier=verifier,
+        started_at=started,
+        finished_at=utcnow(),
+        unresolved=tuple(unresolved),
+        task_id=task_id,
+        evidence_binding=binding,
+    )
+    store.write_named_state("power", receipt.receipt_id, result)
+    store.write_receipt(receipt)
+    return receipt, result
+
+
+def validate_bound_plan_checks(result: dict) -> str | None:
+    """Check native result completeness and aggregate; no tool execution at gate.
+
+    The approved plan is represented by its digest and the trusted owner's
+    declared check manifest. This is consistency checking, not authentication
+    of hostile local writers or a proof of semantic test coverage.
+    """
+    manifest, checks = result.get("check_manifest"), result.get("checks")
+    if not isinstance(manifest, list) or not isinstance(checks, list) or not manifest:
+        return "native-check-manifest-or-results-missing"
+    declared = {}
+    for row in manifest:
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"check_id", "kind", "mandatory", "expected_exit"}
+            or not isinstance(row["check_id"], str)
+            or not row["check_id"].strip()
+            or row["check_id"] in declared
+            or not isinstance(row["kind"], str)
+            or type(row["mandatory"]) is not bool
+            or type(row["expected_exit"]) is not int
+        ):
+            return "native-check-manifest-invalid"
+        declared[row["check_id"]] = row
+    observed = {}
+    for row in checks:
+        if not isinstance(row, dict) or not isinstance(row.get("check_id"), str):
+            return "native-check-result-invalid"
+        ident = row["check_id"]
+        if ident in observed or ident not in declared or row.get("kind") != declared[ident]["kind"]:
+            return "native-check-identity-mismatch"
+        observed[ident] = row
+    if set(observed) != set(declared):
+        return "native-check-result-missing"
+    mandatory = [key for key, row in declared.items() if row["mandatory"]]
+    if not mandatory:
+        return "native-mandatory-check-missing"
+    outcomes = []
+    for ident in mandatory:
+        row, spec = observed[ident], declared[ident]
+        if spec["kind"] in {"python-unittest", "pytest"}:
+            count = row.get("executed_test_count")
+            if type(count) is not int or count < 1:
+                return "native-no-executed-tests"
+        if (
+            type(row.get("exit_code")) is not int
+            or type(row.get("expected_exit")) is not int
+            or row["expected_exit"] != spec["expected_exit"]
+            or any(
+                not isinstance(row.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", row[key])
+                for key in ("stdout_hash", "stderr_hash")
+            )
+        ):
+            return "native-mandatory-check-inconclusive"
+        expected = (
+            Verdict.CLEARED.value
+            if row["exit_code"] == spec["expected_exit"]
+            else Verdict.ISSUE.value
+        )
+        if row.get("verdict") != expected:
+            return "native-check-verdict-mismatch"
+        outcomes.append(expected)
+    aggregate = Verdict.ISSUE.value if Verdict.ISSUE.value in outcomes else Verdict.CLEARED.value
+    return None if result.get("verdict") == aggregate else "native-aggregate-verdict-mismatch"

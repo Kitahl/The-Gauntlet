@@ -6,12 +6,12 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
@@ -19,9 +19,9 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 PHASE5_HELPER = REPO / ".github" / "phase5_verify.py"
-PROMPT = "Use gauntlet_task_status, then report that status was observed."
+PROMPT = "Use gauntlet_task_status_compact, then report that status was observed."
 CANONICAL_CLAIM = "Find a canonical source before release."
-ROUTE_MARKER = "[GAUNTLET FOIL ADVISORY ROUTE]"
+ROUTE_MARKER = "[GAUNTLET LEAN VOLATILE CONTEXT]"
 
 
 def _load_phase5() -> Any:
@@ -85,7 +85,8 @@ def _observations(runtime: Path) -> list[dict[str, Any]]:
 def main() -> None:
     phase5 = _load_phase5()
     phase5._source_boundary()
-    shutil.rmtree(REPO / ".egrt", ignore_errors=True)
+    if (REPO / ".egrt").exists():
+        raise RuntimeError("Use a fresh fixture worktree without runtime state")
 
     command = shutil.which("gauntlet")
     assert command is not None, "editable install did not expose the gauntlet command"
@@ -122,6 +123,7 @@ def main() -> None:
             environment.update(
                 {
                     "HOME": str(home),
+                    "USERPROFILE": str(home),
                     "HERMES_YOLO_MODE": "1",
                     "HERMES_ACCEPT_HOOKS": "1",
                     "HERMES_INTERACTIVE": "1",
@@ -182,7 +184,8 @@ def main() -> None:
             prompt_request = _first_prompt_request(server.chat_requests, phase5)
             prompt_text = _prompt_text(prompt_request, phase5)
             assert ROUTE_MARKER in prompt_text
-            assert "This is proposal-only routing guidance." in prompt_text
+            assert "The FOIL route is advisory and has no canonical authority." in prompt_text
+            assert '"obligation_checks"' in prompt_text
             assert CANONICAL_CLAIM not in prompt_text
 
             tool_request = phase5._tool_request(server.chat_requests)
@@ -191,7 +194,7 @@ def main() -> None:
                 item["function"]["name"]
                 for item in tool_request.get("tools", [])
             }
-            assert {"gauntlet_task_status", "gauntlet_release_status"} <= names
+            assert {"gauntlet_task_status_compact", "gauntlet_release_status"} <= names
             tool_messages = [
                 message
                 for message in result_request.get("messages", [])
@@ -200,11 +203,11 @@ def main() -> None:
             assert len(tool_messages) == 1
             status = json.loads(tool_messages[0]["content"])
             assert status["schema"] == "gauntlet.adapter.v1"
-            assert status["action"] == "task-status"
+            assert status["action"] == "task-status-compact"
             assert status["status"] == "OK"
             assert status["task_id"] == task_id
-            assert status["task"]["task_id"] == task_id
-            assert status["release"]["verdict"] == "UNKNOWN"
+            assert status["compact_status"]["task_id"] == task_id
+            assert status["compact_status"]["release_verdict"] == "UNKNOWN"
             assert status["read_only"] is True
             assert status["mutation_performed"] is False
             assert all(value is False for value in status["authority"].values())
@@ -213,7 +216,7 @@ def main() -> None:
             matching = [
                 item
                 for item in observations
-                if item.get("tool") == "gauntlet_task_status"
+                if item.get("tool") == "gauntlet_task_status_compact"
             ]
             assert len(matching) == 1
             observation = matching[0]
@@ -232,7 +235,7 @@ def main() -> None:
                 "2_worker_starts": finalized["worker_status"] == "OK",
                 "3_model_responds": bool(finalized["final_response"]),
                 "4_runtime_tool_executes": len(tool_messages) == 1,
-                "5_gauntlet_task_status_works": status["status"] == "OK",
+                "5_gauntlet_task_status_compact_works": status["status"] == "OK",
                 "6_runtime_observation_recorded": len(matching) == 1,
                 "7_soul_gate_runs": finalized["release_gate_invoked"] is True,
                 "8_unresolved_not_cleared": (

@@ -5,11 +5,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
@@ -74,6 +74,7 @@ def main() -> None:
             environment.update(
                 {
                     "HOME": str(home),
+                    "USERPROFILE": str(home),
                     "HERMES_YOLO_MODE": "1",
                     "HERMES_ACCEPT_HOOKS": "1",
                     "HERMES_INTERACTIVE": "1",
@@ -84,7 +85,7 @@ def main() -> None:
                     sys.executable,
                     "-m",
                     "gauntlet_host.launcher",
-                    "Use gauntlet_task_status, then report that status was observed.",
+                    "Use gauntlet_task_status_compact, then report that status was observed.",
                     "--task-id",
                     task_id,
                     "--model",
@@ -130,7 +131,7 @@ def main() -> None:
                 item["function"]["name"]
                 for item in tool_request.get("tools", [])
             }
-            assert {"gauntlet_task_status", "gauntlet_release_status"} <= names
+            assert {"gauntlet_task_status_compact", "gauntlet_release_status"} <= names
             tool_messages = [
                 message
                 for message in result_request.get("messages", [])
@@ -139,7 +140,7 @@ def main() -> None:
             assert len(tool_messages) == 1
             status = json.loads(tool_messages[0]["content"])
             assert status["task_id"] == task_id
-            assert status["release"]["verdict"] == "UNKNOWN"
+            assert status["compact_status"]["release_verdict"] == "UNKNOWN"
             assert status["read_only"] is True
             assert status["mutation_performed"] is False
 
@@ -147,7 +148,7 @@ def main() -> None:
             matching = [
                 item
                 for item in observations
-                if item.get("tool") == "gauntlet_task_status"
+                if item.get("tool") == "gauntlet_task_status_compact"
             ]
             assert len(matching) == 1
             observation = matching[0]

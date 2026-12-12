@@ -5,17 +5,17 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
 PHASE5_HELPER = REPO / ".github" / "phase5_verify.py"
 RAW_CLAIM = "Find a canonical source before release."
-ROUTE_MARKER = "[GAUNTLET FOIL ADVISORY ROUTE]"
+ROUTE_MARKER = "[GAUNTLET LEAN VOLATILE CONTEXT]"
 
 
 def _load_phase5() -> Any:
@@ -97,7 +97,8 @@ def _assert_route(
     assert route["targeted_complement"] is None
     assert route["capability_snapshot"]["verified_by_gauntlet"] is False
     assert route["capability_snapshot"]["source"] == (
-        "RUNTIME_REPORTED_TOOL_DEFINITIONS"
+        "RUNTIME_REPORTED_TOOL_DEFINITIONS" if expect_incomplete
+        else "PARENT_COMPILED_GAUNTLET_STATUS_MANIFEST"
     )
     assert "REASONING" in route["minimum_capability_bundle"]
     if expect_incomplete:
@@ -172,19 +173,21 @@ def main() -> None:
     thread.start()
 
     original_home = os.environ.get("HOME")
+    original_profile = os.environ.get("USERPROFILE")
     try:
         with tempfile.TemporaryDirectory(prefix="gauntlet-phase7-") as temporary:
             home = Path(temporary)
             runtime = home / ".gauntlet" / "runtime"
             phase5._write_runtime_config(runtime, server.server_address[1])
             os.environ["HOME"] = str(home)
+            os.environ["USERPROFILE"] = str(home)
 
-            from gauntlet_host.launcher import run_worker_turn
             from gauntlet_host.finalizer import finalize_worker_result
+            from gauntlet_host.launcher import run_worker_turn
 
             worker = run_worker_turn(
                 (
-                    "Use gauntlet_task_status, then report that status was "
+                    "Use gauntlet_task_status_compact, then report that status was "
                     "observed."
                 ),
                 task_id=task_id,
@@ -193,7 +196,7 @@ def main() -> None:
                 provider="custom",
                 timeout_seconds=90,
             )
-            assert worker.status.value == "OK"
+            assert worker.status.value == "OK", worker.error
             assert worker.event == "worker.turn_completed"
             assert worker.payload["final_response"] == "phase5 status observed"
             assert worker.payload["usage"]["api_calls"] == 2
@@ -216,7 +219,8 @@ def main() -> None:
             assert ROUTE_MARKER in prompt_text
             assert route["content_hash"] in prompt_text
             assert RAW_CLAIM not in prompt_text
-            assert "This is proposal-only routing guidance." in prompt_text
+            assert "The FOIL route is advisory and has no canonical authority." in prompt_text
+            assert '"obligation_checks"' in prompt_text
 
             tool_request = phase5._tool_request(server.chat_requests)
             result_request = phase5._result_request(server.chat_requests)
@@ -224,7 +228,7 @@ def main() -> None:
                 item["function"]["name"]
                 for item in tool_request.get("tools", [])
             }
-            assert {"gauntlet_task_status", "gauntlet_release_status"} <= names
+            assert {"gauntlet_task_status_compact", "gauntlet_release_status"} <= names
             tool_messages = [
                 message
                 for message in result_request.get("messages", [])
@@ -233,7 +237,7 @@ def main() -> None:
             assert len(tool_messages) == 1
             status = json.loads(tool_messages[0]["content"])
             assert status["task_id"] == task_id
-            assert status["release"]["verdict"] == "UNKNOWN"
+            assert status["compact_status"]["release_verdict"] == "UNKNOWN"
             assert status["read_only"] is True
             assert status["mutation_performed"] is False
             assert all(value is False for value in status["authority"].values())
@@ -244,7 +248,7 @@ def main() -> None:
             matching = [
                 item
                 for item in observations
-                if item.get("tool") == "gauntlet_task_status"
+                if item.get("tool") == "gauntlet_task_status_compact"
             ]
             assert len(matching) == 1
             assert matching[0]["authority_ceiling"] == "OBSERVATION_ONLY"
@@ -280,6 +284,10 @@ def main() -> None:
             }
             print(json.dumps(summary, indent=2, sort_keys=True))
     finally:
+        if original_profile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = original_profile
         if original_home is None:
             os.environ.pop("HOME", None)
         else:

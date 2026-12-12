@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -9,7 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from gauntlet_host.constants import (
     DEFAULT_ADAPTER_TIMEOUT_SECONDS,
@@ -54,151 +55,56 @@ def _canonical_hash(value: Any) -> str:
 def _tool_records(definitions: Any) -> list[dict[str, Any]]:
     if not isinstance(definitions, (list, tuple)):
         return []
-    records: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    records: dict[str, str] = {}
+    conflicts: set[str] = set()
     for item in definitions:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not isinstance(item.get("function"), dict):
             continue
-        function = item.get("function")
-        if not isinstance(function, dict):
-            continue
+        function = item["function"]
         name = function.get("name")
-        if not isinstance(name, str) or not name or name in seen:
+        if not isinstance(name, str) or not name or len(name) > 256:
             continue
-        if len(name) > 256:
+        if not isinstance(function.get("parameters"), dict):
+            conflicts.add(name)
             continue
-        seen.add(name)
-        records.append(
-            {
-                "name": name,
-                "schema_hash": _canonical_hash(
-                    {
-                        "parameters": function.get("parameters"),
-                        "strict": function.get("strict"),
-                    }
-                ),
-            }
+        digest = _canonical_hash(
+            {"parameters": function.get("parameters"), "strict": function.get("strict")}
         )
-    return sorted(records, key=lambda item: item["name"])
+        if name in records and records[name] != digest:
+            conflicts.add(name)
+        records[name] = digest
+    return [
+        {"name": name, "schema_hash": records[name]} for name in sorted(set(records) - conflicts)
+    ]
 
 
-def _matches(name: str, fragments: Iterable[str]) -> bool:
-    return any(fragment in name for fragment in fragments)
+# Deliberately exact host adapter names. Unrecognized tools stay unclassified.
+# This inventory is a routing hint, not verifier execution or permission.
+_TOOL_CAPABILITIES = {
+    "mcp__codex_apps__chat_search_web_run": {"WEB_SEARCH"},
+    "mcp__codex_apps__consensus_search": {"SCHOLARLY_SEARCH"},
+    "mcp__codex_apps__consensus_fetch": {"SCHOLARLY_SEARCH"},
+    "mcp__codex_apps__scispace_search": {"SCHOLARLY_SEARCH"},
+    "mcp__codex_apps__scispace_search_papers": {"SCHOLARLY_SEARCH"},
+    "mcp__codex_apps__scispace_fetch": {"SCHOLARLY_SEARCH"},
+    "mcp__codex_apps__library_search": {"FILES_LIBRARY"},
+    "mcp__codex_apps__library_read": {"FILES_LIBRARY"},
+    "mcp__codex_apps__github_fetch_file": {"REPOSITORY"},
+    "exec_command": {"CODE_EXECUTION"},
+    "mcp__codex_apps__wolfram_wolframalpha": {"SYMBOLIC_COMPUTATION"},
+    "mcp__codex_apps__wolfram_wolframlanguageevaluator": {"SYMBOLIC_COMPUTATION"},
+    "web_search": {"WEB_SEARCH"},
+    "web_extract": {"WEB_SEARCH"},
+    "read_file": {"FILES_LIBRARY"},
+    "search_files": {"FILES_LIBRARY"},
+    "terminal": {"CODE_EXECUTION"},
+    "vision_analyze": {"VISION"},
+    "execute_code": {"CODE_EXECUTION"},
+}
 
 
 def _tool_capabilities(name: str) -> set[str]:
-    normalized = re.sub(r"[^a-z0-9]+", "_", name.lower())
-    result: set[str] = set()
-
-    if "deep_research" in normalized:
-        result.add("DEEP_RESEARCH")
-        result.add("WEB_SEARCH")
-
-    if _matches(
-        normalized,
-        (
-            "arxiv",
-            "consensus",
-            "crossref",
-            "openalex",
-            "pubmed",
-            "scholar",
-            "scispace",
-            "zotero",
-        ),
-    ):
-        result.add("SCHOLARLY_SEARCH")
-    elif _matches(
-        normalized,
-        (
-            "browser_",
-            "web_extract",
-            "web_search",
-        ),
-    ):
-        result.add("WEB_SEARCH")
-
-    if _matches(
-        normalized,
-        (
-            "file_read",
-            "file_search",
-            "files_find",
-            "files_read",
-            "files_search",
-            "read_file",
-            "search_files",
-        ),
-    ):
-        result.add("FILES_LIBRARY")
-
-    if _matches(
-        normalized,
-        (
-            "git_",
-            "github",
-            "repository",
-            "sourcegraph",
-        ),
-    ):
-        result.add("REPOSITORY")
-
-    if _matches(
-        normalized,
-        (
-            "coq",
-            "formal_proof",
-            "isabelle",
-            "lean",
-            "smt",
-            "z3",
-        ),
-    ):
-        result.add("FORMAL_PROOF")
-    elif _matches(
-        normalized,
-        (
-            "bash",
-            "code_execution",
-            "execute_code",
-            "python",
-            "shell",
-            "terminal",
-        ),
-    ):
-        result.add("CODE_EXECUTION")
-
-    if _matches(
-        normalized,
-        (
-            "calculator",
-            "symbolic",
-            "wolfram",
-        ),
-    ):
-        result.add("SYMBOLIC_COMPUTATION")
-
-    if _matches(
-        normalized,
-        (
-            "database",
-            "postgres",
-            "sql",
-            "supabase",
-        ),
-    ):
-        result.add("DATABASE")
-
-    if _matches(
-        normalized,
-        (
-            "image_analyze",
-            "screenshot",
-            "vision",
-        ),
-    ):
-        result.add("VISION")
-    return result
+    return set(_TOOL_CAPABILITIES.get(name, ()))
 
 
 def capability_snapshot(tool_definitions: Any) -> dict[str, Any]:
@@ -257,6 +163,101 @@ def _validate_content_hash(route: dict[str, Any]) -> None:
         )
 
 
+def _unique_keys(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("duplicate JSON key")
+        record[key] = value
+    return record
+
+
+def _validate_obligation_checks(route: dict[str, Any]) -> None:
+    # Legacy v1 records remain accepted; the updated adapter always emits this field.
+    if "obligation_checks" not in route:
+        return
+    checks, trace = route["obligation_checks"], route.get("trace")
+    pending = route.get("pending_verifiers")
+    selected = route.get("minimum_capability_bundle")
+    fault = FoilRouteBridgeError("FOIL_CHECK_MAP_INVALID", "Invalid per-obligation advice")
+    if not isinstance(checks, list) or not isinstance(trace, dict):
+        raise fault
+    if not isinstance(pending, list) or not isinstance(selected, list):
+        raise fault
+    if trace.get("load_bearing_uncertainty_count") != len(checks):
+        raise fault
+    if checks and route.get("should_stop") is not False:
+        raise fault
+    seen = set()
+    for check in checks:
+        if not isinstance(check, dict) or set(check) != {
+            "obligation_id",
+            "verifier",
+            "suggested_capabilities",
+            "state",
+        }:
+            raise fault
+        ident, caps = check["obligation_id"], check["suggested_capabilities"]
+        if not isinstance(ident, str) or not ident or len(ident) > 256 or ident in seen:
+            raise fault
+        if any(ord(c) < 32 for c in ident) or check["verifier"] not in pending:
+            raise fault
+        if not isinstance(caps, list) or any(
+            not isinstance(c, str) or c not in selected for c in caps
+        ):
+            raise fault
+        if len(set(caps)) != len(caps):
+            raise fault
+        if check["state"] != ("CHECK_NEEDED" if caps else "CAPABILITY_MISSING"):
+            raise fault
+        seen.add(ident)
+
+
+def lean_obligation_checks(route: dict[str, Any], status: dict[str, Any]) -> list[dict[str, Any]]:
+    """Correlate proposal rows with the exact parent-prefetched canonical inventory.
+
+    This is an operational consistency check, not authority to clear anything.
+    Refuse partial, stale or duplicate rows instead of silently truncating them.
+    """
+    error = FoilRouteBridgeError(
+        "FOIL_LEAN_CHECK_MAP_MISMATCH",
+        "FOIL advice does not match the current compact obligation inventory",
+    )
+    if not isinstance(route, dict) or not isinstance(status, dict):
+        raise error
+    _validate_obligation_checks(route)
+    checks = route.get("obligation_checks")
+    if not isinstance(checks, list) or route.get("task_id") != status.get("task_id"):
+        raise error
+    try:
+        revision = route["task_content_hash"]
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
+            raise error
+        if base64.urlsafe_b64encode(bytes.fromhex(revision)).decode("ascii").rstrip(
+            "="
+        ) != status.get("task_content_hash"):
+            raise error
+        fields = status["obligation_fields"]
+        id_index, verdict_index = fields.index("obligation_id"), fields.index("verdict_index")
+        verdicts = status["verdict_codes"]
+        seen, pending = set(), set()
+        for row in status["obligations"]:
+            ident = row[id_index]
+            if not isinstance(ident, str) or not ident or ident in seen:
+                raise error
+            seen.add(ident)
+            index = row[verdict_index]
+            if type(index) is not int or not 0 <= index < len(verdicts):
+                raise error
+            if verdicts[index] not in ("CLEARED", "NOT_LOAD_BEARING"):
+                pending.add(ident)
+        if {row["obligation_id"] for row in checks} != pending:
+            raise error
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise error from exc
+    return checks
+
+
 def _parse_route(
     task_id: str,
     stdout: str,
@@ -274,8 +275,8 @@ def _parse_route(
             "FOIL route adapter must return exactly one JSON record",
         )
     try:
-        route = json.loads(records[0])
-    except json.JSONDecodeError as exc:
+        route = json.loads(records[0], object_pairs_hook=_unique_keys)
+    except (ValueError, RecursionError) as exc:
         raise FoilRouteBridgeError(
             "FOIL_ROUTE_PROTOCOL_ERROR",
             "FOIL route adapter returned invalid JSON",
@@ -360,6 +361,7 @@ def _parse_route(
             code = "FOIL_ROUTE_UNAVAILABLE"
             message = "FOIL route unavailable"
         raise FoilRouteBridgeError(code, message)
+    _validate_obligation_checks(route)
     return route
 
 
@@ -456,6 +458,23 @@ def route_instruction(route: dict[str, Any]) -> str:
         "execution_authorized": False,
         "canonical_authority": "NONE",
     }
+    if "obligation_checks" in route:
+        _validate_obligation_checks(route)
+        # Keep the rich trace in the adapter record, not in every model prompt.
+        projection = {
+            "task_id": route["task_id"],
+            "task_content_hash": route["task_content_hash"],
+            "route_content_hash": route["content_hash"],
+            "mode": route["mode"],
+            "primary_effort_mode": route["primary_effort_mode"],
+            "actions": route["actions"],
+            "pending_verifiers": route["pending_verifiers"],
+            "obligation_checks": route["obligation_checks"],
+            "minimum_capability_bundle": route["minimum_capability_bundle"],
+            "missing_capabilities": route["missing_capabilities"],
+            "stop_reason": route["stop_reason"],
+            "execution_authorized": False,
+        }
     rendered = (
         _ROUTE_MARKER
         + "\n"
