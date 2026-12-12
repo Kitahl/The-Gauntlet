@@ -1,9 +1,13 @@
 import argparse
 import json
+import time
 from pathlib import Path
+
+from gauntlet_host.specialist import digest, evidence
 
 
 def command(argv):
+    started = time.monotonic_ns()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -16,6 +20,7 @@ def command(argv):
             "factorial_trials",
             "domain_probes",
             "contrast_plan",
+            "fault_model",
         }:
             raise ValueError
         for field in ("factorial_trials", "domain_probes"):
@@ -29,6 +34,10 @@ def command(argv):
             proposal = plan(params)
             proposal["observations"] = params["observations"]
             advice["contrast_plan"] = proposal
+            if proposal["status"] == "MODEL_MISSPECIFIED" and "fault_model" in packet:
+                from .revise import revise
+
+                advice["revision_plan"] = revise(params, packet["fault_model"])
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
         parser.error("Invalid or unavailable advisory input")
     print(
@@ -38,6 +47,24 @@ def command(argv):
                 "can_execute": False,
                 "can_clear_soul": False,
                 "advice": advice,
+                "evidence": evidence(
+                    digest(
+                        packet.get(
+                            "statement", packet.get("goal", packet.get("contrast_plan", packet))
+                        )
+                    ),
+                    digest(packet),
+                    "diagnose",
+                    "PROPOSED"
+                    if advice.get("revision_plan", {}).get("next_probe")
+                    or advice.get("contrast_plan", {}).get("next_probe")
+                    else "OBSERVED"
+                    if diagnosis["status"] == "PASS"
+                    else "UNKNOWN",
+                    advice,
+                    started,
+                    1,
+                ),
             },
             sort_keys=True,
         )
