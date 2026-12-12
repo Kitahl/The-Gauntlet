@@ -493,6 +493,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return command(arguments[1:])
     if arguments and arguments[0] == "chat":
         return _chat_command(arguments[1:])
+    if arguments and arguments[0] == "foundry":
+        from gauntlet_host.foundry import command
+
+        return command(arguments[1:])
     if arguments and arguments[0] == "run":
         arguments = arguments[1:]
     return _run_command(arguments)
