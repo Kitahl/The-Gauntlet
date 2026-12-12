@@ -71,7 +71,7 @@ private def enrich (g : MVarId) (ledger : Ledger) (limit : Nat)
   return current
 
 partial def run (opts : Array Name) (frozen : List Name) (adaptive : Bool)
-    (limit : Nat) (ledger : Ledger) : TacticM Unit := do
+    (limit : Nat) (ledger : Ledger) (chargeLocals : Bool := true) : TacticM Unit := do
   let pending ← getUnsolvedGoals
   let goal :: more := pending | setGoals []; return
   setGoals pending
@@ -85,14 +85,15 @@ partial def run (opts : Array Name) (frozen : List Name) (adaptive : Bool)
     try
       let matched ← goal.withContext do isDefEq (← goal.getType) decl.type
       if matched then
-        if idx ≥ limit then throwError "local fuel exhausted"
-        ledger.modify (·.push ⟨`localFact, "used"⟩)
+        if chargeLocals then
+          if idx ≥ limit then throwError "local fuel exhausted"
+          ledger.modify (·.push ⟨`localFact, "used"⟩)
         goal.assign decl.toExpr
         setGoals more
-        run opts frozen adaptive limit ledger
+        run opts frozen adaptive limit ledger chargeLocals
         return
     catch _ =>
-      if idx < (← ledger.get).size then
+      if chargeLocals && idx < (← ledger.get).size then
         ledger.modify (·.set! idx ⟨`localFact,"backtracked"⟩)
     st.restore
   let curr ← goal.withContext do instantiateMVars (← goal.getType)
@@ -106,7 +107,7 @@ partial def run (opts : Array Name) (frozen : List Name) (adaptive : Bool)
       let fresh ← goal.withContext do goal.apply (← mkConstWithFreshMVarLevels n)
       ledger.modify (fun entries => entries.set! idx ⟨n,"applicable"⟩)
       setGoals (fresh ++ more)
-      run opts frozen adaptive limit ledger
+      run opts frozen adaptive limit ledger chargeLocals
       return
     catch _ =>
       ledger.modify fun entries =>
@@ -138,7 +139,7 @@ elab_rules : tactic
         -- Unconstrained backward elimination can grow an endless tower of
         -- guessed conjunctions. Only project actual locals in project mode.
         let actions := if project then ordered.filter (fun n => n != ``And.left && n != ``And.right) else ordered
-        run opts actions adaptive limit.getNat ledger
+        run opts actions adaptive limit.getNat ledger (project || chain)
         pure true
       catch _ =>
         st.restore
