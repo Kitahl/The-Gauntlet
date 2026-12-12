@@ -487,6 +487,10 @@ def _chat_command(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "diagnose":
+        from gauntlet_host.diagnose import command
+
+        return command(arguments[1:])
     if arguments and arguments[0] == "chat":
         return _chat_command(arguments[1:])
     if arguments and arguments[0] == "run":
