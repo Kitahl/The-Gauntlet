@@ -1,12 +1,16 @@
 import argparse
 import json
+import time
 from pathlib import Path
+
+from gauntlet_host.specialist import digest, evidence
 
 
 def command(argv):
+    started = time.monotonic_ns()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("operation", choices=("recall-premises", "feature-causes"))
+    parser.add_argument("operation", choices=("recall-premises", "feature-causes", "prove"))
     parser.add_argument("--joint", action="store_true")
     parser.add_argument("--lean", type=Path)
     args = parser.parse_args(argv)
@@ -27,9 +31,16 @@ def command(argv):
                 or not args.lean.is_absolute()
             ):
                 parser.error("Supply the trusted absolute Lean compiler path with --lean")
-            advice = run(
-                packet, k=8, mode="joint" if args.joint else "typed", lean=args.lean, timeout=10
-            )
+            if args.operation == "prove":
+                from .goals import prove
+
+                if args.joint:
+                    raise ValueError
+                advice = prove(packet, args.lean)
+            else:
+                advice = run(
+                    packet, k=8, mode="joint" if args.joint else "typed", lean=args.lean, timeout=10
+                )
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
         parser.error("Invalid or unavailable advisory input")
     print(
@@ -39,6 +50,23 @@ def command(argv):
                 "can_execute": False,
                 "can_clear_soul": False,
                 "advice": advice,
+                "evidence": evidence(
+                    digest(
+                        packet.get(
+                            "statement", packet.get("goal", packet.get("contrast_plan", packet))
+                        )
+                    ),
+                    digest(packet),
+                    args.operation + ("-joint" if args.joint else ""),
+                    "VERIFIED"
+                    if advice["status"] in ("CHECKED", "VERIFIED_SCOPED_IMPLICATION")
+                    else "OBSERVED"
+                    if advice["status"] == "COMPLETE_DECLARED_CENSUS"
+                    else "UNKNOWN",
+                    advice,
+                    started,
+                    1,
+                ),
             },
             sort_keys=True,
         )
