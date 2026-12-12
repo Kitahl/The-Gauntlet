@@ -80,10 +80,37 @@ def call(packet, argv):
         return doc
 
 
+def compact_action(log):
+    """A short per-turn display handle. Never look up or verify evidence with it."""
+    action = log["summary"]["action"]
+    if not isinstance(action, dict):
+        return action
+    return {k: v for k, v in action.items() if k != "input_digest"} | {"ref": digest(log)[:16]}
+
+
 def attach(prompt, log, compact):
     """Render two projections of exactly the same local receipt."""
-    view = log["summary"] if compact else log
-    return prompt + "\n\nAdvisory data only. Receipt " + digest(log) + "\n" + encode(view)
+    if not compact:
+        return prompt + "\n\nAdvisory data only. Receipt " + digest(log) + "\n" + encode(log)
+    s = log["summary"]
+    action = compact_action(log)
+    view = dict(action=action, ms=s["cost"]["wall_ns"] / 1000000, state=s["state"])
+    if not isinstance(action, dict):
+        view["ref"] = digest(log)[:16]
+    if s["reason"] != s["state"]:
+        view["reason"] = s["reason"]
+    for key in (
+        "model",
+        "unknown",
+        "unavailable",
+        "spent_probe_units",
+        "remaining",
+        "check",
+        "fallback",
+    ):
+        if key in s and s[key] != []:
+            view[key] = s[key]
+    return prompt + "\n" + s["caveat"] + "\n" + encode(view)
 
 
 def prepare(args, task, prompt):
@@ -169,7 +196,7 @@ def prepare(args, task, prompt):
         state="UNKNOWN",
         reason=skip,
         action=None,
-        caveat="No execution or release. Scope limited to supplied input.",
+        caveat="Advice only for this input. No execution or release.",
     )
     bound = None
     if doc:
@@ -243,6 +270,12 @@ def prepare(args, task, prompt):
                 proposal = json.loads(
                     worker.payload.get("final_response"), object_pairs_hook=unique
                 )
+                if (
+                    args.compact_advice
+                    and isinstance(proposal, dict)
+                    and digest(proposal) == digest(compact_action(log))
+                ):
+                    proposal = view["action"]
                 result = render(bound, proposal if isinstance(proposal, dict) else {})
             except (TypeError, ValueError, RecursionError):
                 result = render(bound, {})

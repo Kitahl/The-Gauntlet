@@ -135,7 +135,15 @@ class HandoffTests(unittest.TestCase):
             if change:
                 self.write({})
             return RuntimeResult(
-                "r", self.task_id, WorkerStatus.OK, "DONE", {"final_response": reply}
+                "r",
+                self.task_id,
+                WorkerStatus.OK,
+                "DONE",
+                {
+                    "final_response": json.dumps(json.loads(prompt.splitlines()[-2])["action"])
+                    if reply == "echo"
+                    else reply
+                },
             )
 
         def isolated_gate(root, task):
@@ -208,6 +216,22 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(reply["choice"], full["choice"])
         self.assertIn(self.log["summary"]["caveat"], self.prompt)
         self.assertNotIn("elimination_receipts", self.prompt)
+        short = json.loads(self.prompt.splitlines()[-2])["action"]
+        self.assertEqual(short["ref"], reply["receipt"][:16])
+        self.assertEqual((short["id"], short["separated_pairs"], short["cost"]), ("R", 12, 1))
+        self.assertNotIn("input_digest", short)
+        self.assertEqual(
+            json.loads(
+                self.turn("--consistent-answer", "--compact-advice", reply=json.dumps(short))
+            )["status"],
+            "DISAGREEMENT",
+        )
+        self.assertEqual(
+            json.loads(self.turn("--consistent-answer", "--compact-advice", reply="echo"))[
+                "status"
+            ],
+            "MATCH",
+        )
         self.assertEqual(
             json.loads(self.turn("--consistent-answer", reply=json.dumps(full["choice"])))[
                 "status"
