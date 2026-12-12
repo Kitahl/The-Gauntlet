@@ -13,7 +13,13 @@ def command(argv):
     parser.add_argument("operation", choices=("recall-premises", "feature-causes", "prove"))
     parser.add_argument("--joint", action="store_true")
     parser.add_argument("--lean", type=Path)
+    for flag in ("project", "stock", "replay"):
+        parser.add_argument("--" + flag, action="store_true")
     args = parser.parse_args(argv)
+    if ((args.project or args.stock or args.replay) and args.operation != "prove") or (
+        args.stock and args.project
+    ):
+        parser.error("incompatible proof policy")
     try:
         packet = json.loads(args.input.read_text(encoding="utf8"))
         if args.operation == "feature-causes":
@@ -36,7 +42,9 @@ def command(argv):
 
                 if args.joint:
                     raise ValueError
-                advice = prove(packet, args.lean)
+                advice = prove(
+                    packet, args.lean, project=args.project, stock=args.stock, replay=args.replay
+                )
             else:
                 advice = run(
                     packet, k=8, mode="joint" if args.joint else "typed", lean=args.lean, timeout=10
