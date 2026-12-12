@@ -5,7 +5,7 @@ from itertools import combinations
 from .contrast_plan import MEASURED, _id, plan
 
 
-def revise(params, model):
+def revise(params, model, *, audit=False):
     # Positive probe means at least one listed component has failed.
     if set(model) != {"components", "detects"}:
         raise ValueError
@@ -43,7 +43,9 @@ def revise(params, model):
             dict(p, predictions={k: prediction(set(v), p["id"]) for k, v in candidates.items()})
             for p in probes
         ]
-        proposal = plan(dict(params, hypotheses=list(candidates), probes=fresh))
+        proposal = plan(dict(params, hypotheses=list(candidates), probes=fresh), audit=audit)
+        if audit:
+            result["choices"] = proposal["choices"]
         winner = proposal["next_probe"]
         if winner:
             result.update(

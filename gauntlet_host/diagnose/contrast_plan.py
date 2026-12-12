@@ -15,7 +15,7 @@ def _id(x):
     return x
 
 
-def plan(packet):
+def plan(packet, *, audit=False):
     if not isinstance(packet, dict) or set(packet) != {
         "hypotheses",
         "probes",
@@ -100,6 +100,28 @@ def plan(packet):
         )
         if pairs:
             choices.append((-Fraction(pairs, p["cost"]), p["cost"], key, pairs))
+    if audit:
+        pairs_by_id = {key: pairs for _, _, key, pairs in choices}
+        receipt["choices"] = []
+        for key, p in probes.items():
+            blocked = (
+                "used"
+                if key in seen
+                else "unavailable"
+                if not p["applicable"]
+                else "over_budget"
+                if p["cost"] > budget
+                else None
+            )
+            pairs = pairs_by_id.get(key, 0)
+            receipt["choices"].append(
+                dict(
+                    id=key,
+                    cost=p["cost"],
+                    ratio=None if blocked else [pairs, p["cost"]],
+                    skip=blocked or ("no_split" if not pairs else None),
+                )
+            )
     winner = min(choices, default=None)
     receipt["next_probe"] = (
         None
