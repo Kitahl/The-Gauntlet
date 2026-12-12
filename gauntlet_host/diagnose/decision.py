@@ -52,6 +52,7 @@ def render(bound, proposed=None):
     if winner is None:
         return {
             "status": "UNRESOLVED",
+            "reason": bound["status"],
             "choice": None,
             "text": "No affordable distinguishing probe.",
         }
@@ -62,6 +63,7 @@ def render(bound, proposed=None):
     return dict(
         status=status,
         choice=choice,
+        ratio=[winner["separated_pairs"], winner["cost"]],
         text=(
             f"{winner['id']} separates {winner['separated_pairs']} pairs for "
             f"{winner['cost']} probe units. Advisory only."

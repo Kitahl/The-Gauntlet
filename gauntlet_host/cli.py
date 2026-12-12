@@ -117,10 +117,7 @@ def _json_subprocess(
     except json.JSONDecodeError as exc:
         raise CliError(
             "CLI_SUBPROCESS_PROTOCOL_ERROR",
-            (
-                f"{Path(command[1]).name} returned invalid JSON "
-                f"(exit {completed.returncode})"
-            ),
+            (f"{Path(command[1]).name} returned invalid JSON (exit {completed.returncode})"),
         ) from exc
     if not isinstance(value, dict):
         raise CliError(
@@ -197,9 +194,7 @@ def _validate_task(root: Path, task_id: str) -> None:
             "canonical task status omitted the obligation projection",
         )
     load_bearing = [
-        item
-        for item in obligations
-        if isinstance(item, dict) and item.get("load_bearing") is True
+        item for item in obligations if isinstance(item, dict) and item.get("load_bearing") is True
     ]
     if not load_bearing:
         raise CliError(
@@ -278,6 +273,7 @@ def _run_bound_turn(
     toolsets: Sequence[str],
     runtime_profile: str,
     timeout: float,
+    finish=None,
 ) -> FinalizationResult:
     return run_gauntlet_turn(
         prompt,
@@ -288,6 +284,7 @@ def _run_bound_turn(
         toolsets=toolsets,
         runtime_profile=runtime_profile,
         timeout_seconds=timeout,
+        **({"finish": finish} if finish else {}),
     )
 
 
@@ -357,8 +354,7 @@ def _run_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gauntlet",
         description=(
-            "Run one isolated Gauntlet-bundled agent turn and apply Soul's "
-            "canonical release gate."
+            "Run one isolated Gauntlet-bundled agent turn and apply Soul's canonical release gate."
         ),
     )
     parser.add_argument(
@@ -367,6 +363,9 @@ def _run_parser() -> argparse.ArgumentParser:
         version=f"%(prog)s {_version()} FAST-P8-alpha",
     )
     _add_common_arguments(parser)
+    from gauntlet_host.advice import options
+
+    options(parser)
     parser.add_argument(
         "--json",
         action="store_true",
@@ -408,6 +407,14 @@ def _run_command(argv: Sequence[str]) -> int:
         )
         if binding.created and not args.json_output:
             print(f"[GAUNTLET TASK] {binding.task_id}", file=sys.stderr)
+        from gauntlet_host.advice import prepare
+
+        try:
+            prompt, finish = prepare(args, binding.task_id, prompt)
+        except (ValueError, TypeError, KeyError, OSError, RecursionError, AttributeError) as exc:
+            raise CliError(
+                "INVALID_ADVICE", "Check specialist packet, switches, and fresh --advice-log path"
+            ) from exc
         result = _run_bound_turn(
             root,
             binding,
@@ -419,6 +426,7 @@ def _run_command(argv: Sequence[str]) -> int:
                 GOVERNED_PROFILE_NAME if args.profile == "governed" else LEAN_PROFILE_NAME
             ),
             timeout=args.timeout,
+            **({"finish": finish} if finish else {}),
         )
     except CliError as exc:
         _emit_error(exc, json_output=args.json_output)
@@ -473,9 +481,7 @@ def _chat_command(argv: Sequence[str]) -> int:
                 provider=args.provider,
                 toolsets=args.toolset,
                 runtime_profile=(
-                    GOVERNED_PROFILE_NAME
-                    if args.profile == "governed"
-                    else LEAN_PROFILE_NAME
+                    GOVERNED_PROFILE_NAME if args.profile == "governed" else LEAN_PROFILE_NAME
                 ),
                 timeout=args.timeout,
             )

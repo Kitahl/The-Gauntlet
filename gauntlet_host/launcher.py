@@ -497,6 +497,7 @@ def run_gauntlet_turn(
     toolsets: Sequence[str] = (),
     runtime_profile: str = LEAN_PROFILE_NAME,
     timeout_seconds: float = DEFAULT_LAUNCH_TIMEOUT_SECONDS,
+    finish=None,
 ) -> FinalizationResult:
     """Run one worker turn and apply the existing Soul release gate."""
 
@@ -511,6 +512,8 @@ def run_gauntlet_turn(
         runtime_profile=runtime_profile,
         timeout_seconds=timeout_seconds,
     )
+    if finish is not None:
+        worker_result = finish(worker_result)
     return finalize_worker_result(resolved_root, task_id, worker_result)
 
 
