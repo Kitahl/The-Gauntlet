@@ -60,11 +60,13 @@ class DecisionTests(unittest.TestCase):
 
         result = go()
         r = result["final_answer"]["choice"]
+        self.assertEqual((r["hypothesis_count"], r["basis"]), (8, "surviving"))
         self.assertEqual((r["id"], r["separated_pairs"], r["cost"]), ("R", 12, 1))
         self.assertEqual(go(r)["final_answer"]["status"], "MATCH")
         self.assertEqual(result["decision"]["choices"][1]["ratio"], [16, 2])
         for bad in (
             dict(r, id="S"),
+            dict(r, hypothesis_count=7),
             dict(r, separated_pairs=16),
             dict(r, input_digest="stale"),
             dict(r, authority="release"),
@@ -100,6 +102,7 @@ class DecisionTests(unittest.TestCase):
             set(r["advice"]["revision_plan"]["predictions"].values()), {"MET", "NOT_MET"}
         )
         self.assertEqual(r["final_answer"]["choice"]["id"], "S")
+        self.assertEqual(r["final_answer"]["choice"]["hypothesis_count"], 2)
         self.assertFalse(r["evidence"]["can_release"])
 
 

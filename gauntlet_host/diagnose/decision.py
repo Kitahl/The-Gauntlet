@@ -42,6 +42,12 @@ def record(packet, advice, receipt, task_id):
         observations=attempts,
         choices=plan.get("choices", []),
         selected=plan.get("next_probe"),
+        hypothesis_count=(
+            None
+            if plan.get("status") == "SEARCH_BOUND"
+            else len(plan.get("proposed", plan.get("surviving_hypotheses", [])))
+        ),
+        basis="proposed" if "revision_plan" in advice else "surviving",
         status=plan.get("status", "UNKNOWN"),
         unknown=[k for k, v in attempts.items() if v not in {"MET", "NOT_MET"}],
     )
@@ -56,7 +62,13 @@ def render(bound, proposed=None):
             "choice": None,
             "text": "No affordable distinguishing probe.",
         }
-    choice = dict(winner, input_digest=bound["input_digest"], objective=bound["objective"])
+    choice = dict(
+        winner,
+        input_digest=bound["input_digest"],
+        objective=bound["objective"],
+        hypothesis_count=bound["hypothesis_count"],
+        basis=bound["basis"],
+    )
     status = "CALCULATED"
     if proposed is not None:
         status = "MATCH" if digest(proposed) == digest(choice) else "DISAGREEMENT"
