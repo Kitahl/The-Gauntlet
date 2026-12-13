@@ -105,6 +105,13 @@ class Writer:
         self.query = p["query"]
         self.deadline = monotonic() + seconds
         self.mode = p["writer"]
+        self.relations = None
+        if self.mode == "concept":
+            require(self.grid, "concept mode requires a grid")
+            from .crucible_concepts import synthesize
+
+            self.relations = synthesize(self.examples, self.deadline)
+            self.mode = "feedback"
         require(self.mode in ("plain", "feedback", "external"))
         if not self.grid:
             require(isinstance(self.examples, list) and 1 <= len(self.examples) <= 32)
@@ -190,6 +197,11 @@ class Writer:
                 return batch
             if any(row["observation"].get("prediction") is not None for row in native_rows):
                 return batch
+            if self.relations is not None:
+                for source, why in self.relations:
+                    self.add(source, why)
+                    if self.pending:
+                        return self.pending[:1]
         else:
             batch = []
         if self.auto is None:
