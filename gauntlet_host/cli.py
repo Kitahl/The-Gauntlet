@@ -493,6 +493,10 @@ def _chat_command(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "development":
+        from gauntlet_host.development_cli import command
+
+        return command(arguments[1:])
     if arguments and arguments[0] == "merged":
         from gauntlet_host.merged import command
 

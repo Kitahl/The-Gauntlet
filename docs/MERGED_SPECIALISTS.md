@@ -1,6 +1,6 @@
 # Merged local specialist checklist
 
-Starting point f230ad0. Keep the integration branch local. No agent, model, paid endpoint, installation, release or Tribunal dependency.
+Starting point f230ad0. Keep the integration branch local. No agent, model, paid endpoint, installation, release or external research runtime dependency.
 
 1. [x] Use one opt-in entry point and one receipt. Keep proposals, observations, native checks and final answers distinct. Cap elapsed time, candidate slots and actions. No automatic retries.
 2. [x] Keep Lean siblings isolated. Feed real goal diagnostics to the next attempt. Require exact replay, check timeout behavior and preserve the submitted declaration.
@@ -9,7 +9,7 @@ Starting point f230ad0. Keep the integration branch local. No agent, model, paid
 5. [x] Test positive and negative controls first. Compare fixed and adaptive runs with equal resource ceilings. Preserve historical inputs and first submissions. Score the two exposed puzzles and SU15 as development regressions only. Run the full offline suite.
 6. [x] Document what worked, what failed and the conditions for any future independent comparison. Keep model evaluation disabled.
 
-The design borrows the idea of examining rival explanations with separate evidence. It imports no Tribunal components. Difficulty is moderate for the shared loop and high for general rule synthesis. An offline gain on two exposed puzzles cannot establish superiority to other systems.
+The design borrows the idea of examining rival explanations with separate evidence. It runs entirely within Bastion. Difficulty is moderate for the shared loop and high for general rule synthesis. An offline gain on two exposed puzzles cannot establish superiority to other systems.
 
 ## What runs
 
