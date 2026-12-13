@@ -17,7 +17,8 @@ def unique(items):
 def record(packet, advice, receipt, task_id):
     plan = advice.get("revision_plan", advice.get("contrast_plan", {}))
     params = packet["contrast_plan"]
-    attempts = {o["id"]: o["outcome"] for o in params["observations"]}
+    current = advice["contrast_plan"] if "feedback" in packet else params
+    attempts = {o["id"]: o["outcome"] for o in current["observations"]}
     probes = params["probes"]
     costs = {p["id"]: p["cost"] for p in probes}
     return dict(
@@ -30,15 +31,15 @@ def record(packet, advice, receipt, task_id):
         implementation=digest(
             [
                 Path(__file__).with_name(n + ".py").read_text(encoding="utf8")
-                for n in ("contrast_plan", "revise", "decision")
+                for n in ("contrast_plan", "revise", "decision", "progress", "feedback")
             ]
         ),
         environment=sys.implementation.cache_tag,
         objective="separated_pairs_per_unit.v1",
         unit="probe_unit",
-        remaining_budget=params["remaining_budget"],
+        remaining_budget=current["remaining_budget"],
         # remaining_budget is already net of past trials.
-        spent=sum(costs[x] for x in attempts),
+        spent=current["spent"] if "feedback" in packet else sum(costs[x] for x in attempts),
         observations=attempts,
         choices=plan.get("choices", []),
         selected=plan.get("next_probe"),

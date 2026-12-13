@@ -35,6 +35,7 @@ def command(argv):
             "domain_probes",
             "contrast_plan",
             "fault_model",
+            "feedback",
         }:
             raise ValueError
         for field in ("factorial_trials", "domain_probes"):
@@ -43,7 +44,11 @@ def command(argv):
                 raise ValueError
         diagnosis = diagnose_payload(packet)
         advice = {"diagnosis": diagnosis}
-        if "contrast_plan" in packet:
+        if "feedback" in packet:
+            from .feedback import feedback
+
+            advice["contrast_plan"] = feedback(packet)
+        elif "contrast_plan" in packet:
             params = packet["contrast_plan"]
             proposal = plan(params, audit=args.consistent)
             proposal["observations"] = params["observations"]

@@ -107,6 +107,7 @@ def attach(prompt, log, compact):
         "remaining",
         "check",
         "fallback",
+        "feedback",
     ):
         if key in s and s[key] != []:
             view[key] = s[key]
@@ -231,6 +232,16 @@ def prepare(args, task, prompt):
                 remaining=bound["remaining_budget"],
                 unavailable=[p["id"] for p in bound["choices"] if p["skip"] == "unavailable"],
             )
+            if "feedback" in packet:
+                plan = advice["contrast_plan"]
+                view.update(
+                    feedback=dict(
+                        trigger=plan["trigger"],
+                        stalled=plan["stalled"],
+                        survivors=plan["surviving_hypotheses"],
+                        last_progress=plan["history"][-1]["progress"] if plan["history"] else None,
+                    )
+                )
         elif order:
             ctx.update(implementation=advice["source_revision"])
             cost.update(nodes=advice["nodes"])

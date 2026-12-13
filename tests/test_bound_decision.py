@@ -293,6 +293,38 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("--export-proof", call.call_args.args[1])
             self.assertIsNone(json.loads(self.turn(*flags, change=True))["choice"])
 
+    def test_closed_loop_handoff(self):
+        from gauntlet_host.diagnose.feedback import run_observed
+
+        data = packet()
+        data.update(
+            feedback=dict(
+                initial=digest("v0"),
+                events=[],
+                actions=dict(R="first", S="second"),
+                features=[
+                    dict(id="level", cost=1, values={k: i for i, k in enumerate("abcdefgh")})
+                ],
+            )
+        )
+        data["contrast_plan"]["probes"][1]["predictions"] = {
+            k: "MET" if k in "abef" else "NOT_MET" for k in "abcdefgh"
+        }
+        self.write(data)
+        ans = json.loads(self.turn("--consistent-answer", "--compact-advice"))
+        self.assertEqual(ans["choice"]["test"]["at_least"], 4)
+        current, r = run_observed(data, "v0", lambda c: (1, "v1"), steps=1)
+        self.write(current)
+        next_step = json.loads(
+            self.turn("--consistent-answer", "--compact-advice", reply=json.dumps(ans["choice"]))
+        )
+        self.assertEqual(next_step["status"], "DISAGREEMENT")
+        self.assertEqual(next_step["choice"]["id"], "R")
+        self.assertEqual(next_step["choice"]["hypothesis_count"], 4)
+        self.assertEqual(self.log["summary"]["spent_probe_units"], 1)
+        self.assertEqual(self.log["summary"]["remaining"], 1)
+        self.assertEqual(self.log["receipt"]["advice"]["contrast_plan"], r)
+
     def test_timeout_charged(self):
         with patch(
             "gauntlet_host.advice.call", side_effect=subprocess.TimeoutExpired("specialist", 165)
