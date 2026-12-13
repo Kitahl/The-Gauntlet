@@ -83,12 +83,26 @@ class FeedbackGame(Game):
         )
 
 
-def solve(packet, *, adaptive=True, slots=16, seconds=60, lean=None, step=None, symmetry=False):
-    if not isinstance(packet, dict) or type(symmetry) is not bool:
+def solve(
+    packet,
+    *,
+    adaptive=True,
+    slots=16,
+    seconds=60,
+    lean=None,
+    step=None,
+    symmetry=False,
+    crucible=False,
+):
+    if not isinstance(packet, dict) or type(symmetry) is not bool or type(crucible) is not bool:
         raise ValueError("invalid packet")
     domain = packet.get("domain")
     fields = set(packet)
-    if domain == "grid" and fields - {"incumbent"} == {"domain", "examples", "query"}:
+    if crucible:
+        from .crucible import build
+
+        adapter = build(packet, lean, symmetry)
+    elif domain == "grid" and fields - {"incumbent"} == {"domain", "examples", "query"}:
         adapter = Synthesis(
             packet["examples"], packet["query"], packet.get("incumbent"), symmetry=symmetry
         )
@@ -100,7 +114,7 @@ def solve(packet, *, adaptive=True, slots=16, seconds=60, lean=None, step=None, 
         raise ValueError("unsupported input or missing host adapter")
     receipt = run(adapter, adaptive=adaptive, slots=slots, seconds=seconds)
     receipt.update(
-        schema="merged.v1",
+        schema="crucible.v1" if crucible else "merged.v1",
         domain=domain,
         input_digest=digest(packet),
         model_calls=0,
@@ -117,6 +131,7 @@ def command(argv):
     parser.add_argument("--fixed", action="store_true")
     parser.add_argument("--symmetry", action="store_true")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--crucible", action="store_true")
     parser.add_argument("--slots", type=int, default=16)
     parser.add_argument("--seconds", type=float, default=60)
     args = parser.parse_args(argv)
@@ -133,10 +148,16 @@ def command(argv):
             seconds=args.seconds,
             lean=args.lean,
             symmetry=args.symmetry,
+            crucible=args.crucible,
         )
     except (OSError, ValueError, RecursionError, TypeError) as exc:
         parser.error(str(exc) or "invalid input")
     if not args.trace:
-        del row["history"]
+        if args.crucible:
+            row["full_digest"] = row.pop("receipt_digest")
+            row["history_digest"] = digest(row.pop("history"))
+            row["receipt_digest"] = digest(row)
+        else:
+            del row["history"]
     print(json.dumps(row))
     return 0

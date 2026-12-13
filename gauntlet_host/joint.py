@@ -44,12 +44,19 @@ def run(adapter, *, adaptive, slots, seconds):
         if result["state"] == "UNKNOWN" or result.get("terminal"):
             status = result.get("reason", result["state"])
             break
+    if status != "TIMEOUT" and monotonic() - start > seconds:
+        status = "TIMEOUT"
     final = adapter.finish(deepcopy(history), status)
+    wall = monotonic() - start
+    if status != "TIMEOUT" and wall > seconds:
+        status = "TIMEOUT"
+        final = dict(outcome="UNKNOWN", reason="FINISH_TIMEOUT", submission=None, proof=None)
+        wall = monotonic() - start
     return dict(
         adaptive=adaptive,
         limits=dict(slots=slots, seconds=seconds),
         attempts=len(history),
-        wall=monotonic() - start,
+        wall=wall,
         status=status,
         history=history,
         final=final,

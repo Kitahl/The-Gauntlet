@@ -14,7 +14,10 @@ dependencies = []
 gauntlet = "gauntlet_host.cli:main"
 
 [tool.setuptools]
-packages = ["gauntlet_host"]
+packages = ["gauntlet_host", "gauntlet_host.diagnose", "gauntlet_host.foundry"]
+
+[tool.setuptools.package-data]
+"gauntlet_host.foundry" = ["*.lean"]
 
 [tool.ruff]
 target-version = "py312"

@@ -34,8 +34,11 @@ class Lean:
     def select(self, candidates, history):
         return candidates[0]
 
+    def declaration(self, tactic):
+        return f"theorem originalGoal : {self.target} := by\n  intros\n  {tactic}\n"
+
     def check(self, tactic, remaining):
-        declaration = f"theorem originalGoal : {self.target} := by\n  intros\n  {tactic}\n"
+        declaration = self.declaration(tactic)
         source = (
             "import Lean\nset_option autoImplicit false\n"
             + declaration
