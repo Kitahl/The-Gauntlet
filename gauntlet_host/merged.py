@@ -93,15 +93,42 @@ def solve(
     step=None,
     symmetry=False,
     crucible=False,
+    proposer=None,
+    replay_record=None,
 ):
     if not isinstance(packet, dict) or type(symmetry) is not bool or type(crucible) is not bool:
         raise ValueError("invalid packet")
     domain = packet.get("domain")
+    if proposer and not (
+        crucible and domain in ("grid", "induction") and packet.get("writer") == "external"
+    ):
+        raise ValueError("exchange requires an external writer")
     fields = set(packet)
     if crucible:
         from .crucible import build
 
-        adapter = build(packet, lean, symmetry)
+        if "writer" in packet:
+            from .crucible_writer import Writer
+
+            clean = {k: v for k, v in packet.items() if k not in ("writer", "programs")}
+            if domain == "transition" and not symmetry:
+                from .crucible_transition import Transition
+
+                adapter = Transition(packet, seconds)
+            elif domain == "grid":
+                if clean.get("synthesize") is not True or clean.get("evolve") != "guided":
+                    raise ValueError("writer requires guided grid synthesis")
+                adapter = Writer(packet, seconds, build(clean, lean, symmetry), proposer)
+            elif (
+                domain == "induction"
+                and set(clean) == {"domain", "examples", "query"}
+                and not symmetry
+            ):
+                adapter = Writer(packet, seconds, proposer=proposer)
+            else:
+                raise ValueError("unsupported writer task")
+        else:
+            adapter = build(packet, lean, symmetry)
     elif domain == "grid" and fields - {"incumbent"} == {"domain", "examples", "query"}:
         adapter = Synthesis(
             packet["examples"], packet["query"], packet.get("incumbent"), symmetry=symmetry
@@ -112,6 +139,24 @@ def solve(
         adapter = FeedbackGame(packet["frame"], packet["moves"], step)
     else:
         raise ValueError("unsupported input or missing host adapter")
+    if replay_record is not None:
+        from .crucible_exchange import handoff
+
+        if (
+            domain != "lean"
+            or not crucible
+            or digest(handoff(packet, replay_record, lean)) != digest(replay_record["lean_advice"])
+        ):
+            raise ValueError("invalid replay request")
+        # Reconstruct the permitted tactic locally. Never execute a saved source string.
+        selected = replay_record["history"][-1]["selected"]
+        if selected == "compose":
+            adapter.generate(
+                [dict(selected="assumption", observation=dict(state="OBSERVED"))], True
+            )
+        if adapter.declaration(selected) != replay_record["lean_advice"]["declaration"]:
+            raise ValueError("declaration mismatch")
+        adapter.generate = lambda history, adaptive: [] if history else [selected]
     receipt = run(adapter, adaptive=adaptive, slots=slots, seconds=seconds)
     receipt.update(
         schema="crucible.v1" if crucible else "merged.v1",
@@ -120,6 +165,12 @@ def solve(
         model_calls=0,
         policy=dict(reflection=symmetry),
     )
+    if proposer:
+        receipt.update(model_calls=None, external_usage="NOT_MEASURED")
+    if crucible and domain == "lean" and receipt["status"] == "VERIFIED":
+        from .crucible_exchange import handoff
+
+        receipt["lean_advice"] = handoff(packet, receipt, lean)
     receipt["receipt_digest"] = digest(receipt)
     return receipt
 
@@ -131,6 +182,9 @@ def command(argv):
     parser.add_argument("--fixed", action="store_true")
     parser.add_argument("--symmetry", action="store_true")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--save", type=Path)
+    parser.add_argument("--reopen", type=Path)
+    parser.add_argument("--exchange", action="store_true")
     parser.add_argument("--crucible", action="store_true")
     parser.add_argument("--slots", type=int, default=16)
     parser.add_argument("--seconds", type=float, default=60)
@@ -141,6 +195,19 @@ def command(argv):
         packet = json.loads(args.input.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
         if args.lean and (not args.lean.is_absolute() or not args.lean.is_file()):
             raise ValueError("need absolute path to trusted Lean")
+        from .crucible_exchange import compact, exchange, reopen
+
+        if not args.crucible and (args.save or args.exchange or args.reopen):
+            raise ValueError("requires --crucible")
+        prior = None
+        if args.reopen:
+            prior = reopen(args.reopen, packet, args.lean)
+            if packet["domain"] != "lean":
+                if packet.get("writer") != "external" or "programs" in packet:
+                    raise ValueError("reopen requires external mode and no inline programs")
+                packet["programs"] = prior["final"]["writer"]["programs"]
+                if not packet["programs"]:
+                    raise ValueError("no reusable program")
         row = solve(
             packet,
             adaptive=not args.fixed,
@@ -149,14 +216,25 @@ def command(argv):
             lean=args.lean,
             symmetry=args.symmetry,
             crucible=args.crucible,
+            proposer=exchange if args.exchange else None,
+            replay_record=prior if packet["domain"] == "lean" else None,
         )
-    except (OSError, ValueError, RecursionError, TypeError) as exc:
+        if prior:
+            if packet["domain"] == "lean" and digest(row.get("lean_advice")) != digest(
+                prior["lean_advice"]
+            ):
+                raise ValueError("exact replay failed: " + row["status"])
+            row["reopened"] = prior["receipt_digest"]
+            row.pop("receipt_digest")
+            row["receipt_digest"] = digest(row)
+        if args.save:
+            with args.save.open("x", encoding="utf-8") as f:
+                json.dump(row, f)
+    except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError) as exc:
         parser.error(str(exc) or "invalid input")
     if not args.trace:
         if args.crucible:
-            row["full_digest"] = row.pop("receipt_digest")
-            row["history_digest"] = digest(row.pop("history"))
-            row["receipt_digest"] = digest(row)
+            row = compact(row)
         else:
             del row["history"]
     print(json.dumps(row))
