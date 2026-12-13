@@ -36,6 +36,12 @@ When any training pair changes dimensions, Crucible uses the existing experiment
 
 The experimental resize adapter can also project a sequence of uniform rows or columns onto nested borders. Each output extent is twice the stripe count plus a shared offset from −2 through 0 inferred per axis across demonstrations. Forward and reverse order each consume a candidate slot. A mismatch on any demonstration rejects that direction. The query must support the same axis and the result must fit a 30 by 30 grid. This rule adds one representation to the existing bounded search.
 
+## Experimental grid synthesis
+
+To enable bounded composition, add `"synthesize": true` to a grid packet sent to `merged --crucible --trace`. Default behavior is unchanged. The solver first tries the native proposals. Only when those are exhausted without a prediction does the remaining budget go to composed programs. The current default 16 slots can prevent entry. A 24-slot run may still spend every slot on native checks. Inspect `final.synthesis` for entry, partial terms, constraints, full checks and pending programs.
+
+The placement grammar extracts isolated marks and repeated connected shapes on a unique modal background. It chooses rank or spacing coordinates, mask extent or observed pitch, direct or exchanged paint, and a preserved or cleared canvas. One origin must explain every anchor within each example. Placement cannot overwrite marks, clip, or collide. The index grammar projects a stripe sequence using a shared size expression and a postfix tree of distances from the four edges, min, max, sum, absolute difference and final modular lookup. Its bounded sample can reject a program early. Every surviving program still needs an exact full demonstration replay before predicting. These are finite grammars with explicit assumptions. They cannot establish a unique intended rule.
+
 The offline ARC scorer now stores an ordered list of receipts per puzzle in frozen.json. It checks every test input, counts missing answers as misses and reports shape mismatches separately. Coordinate edit counts are defined only on a common canvas.
 
 For same-size tasks the existing path, rays, radial, connected and repair checks can use remaining slots after the original rules leave a mismatch without a prediction. These fallback rules can disagree with each other. All rules share a single budget. A single surviving guess can still be wrong.

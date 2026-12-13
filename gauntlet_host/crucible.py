@@ -197,6 +197,17 @@ def build(p, lean, symmetry):
         return Blueprint(p["statement"], lean)
     if p.get("domain") == "pairs" and keys - {"candidate"} == {"domain", "max_value", "offsets"}:
         return Pairs(p)
-    if p.get("domain") == "grid" and keys - {"incumbent"} == {"domain", "examples", "query"}:
-        return grid_adapter(p)
+    if p.get("domain") == "grid" and keys - {"incumbent", "synthesize"} == {
+        "domain",
+        "examples",
+        "query",
+    }:
+        if type(p.get("synthesize", False)) is not bool:
+            raise ValueError("expected boolean synthesize")
+        base = grid_adapter(p)
+        if p.get("synthesize"):
+            from .crucible_synthesis import Constructor
+
+            return Constructor(base)
+        return base
     raise ValueError("unsupported Crucible input")
