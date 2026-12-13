@@ -13,6 +13,7 @@ from .arc_dev import (
     residual,
     rotate,
 )
+from .crucible_relations import joins, render_join
 from .crucible_synthesis import Constructor
 from .specialist import digest
 
@@ -47,6 +48,8 @@ def pick(groups, role):
 
 def render(g, rule):
     _, view, role, output, edit = rule.split(":")
+    if view == "relation":
+        return render_join(g, role, output, edit)
     s = pick(objects(g, view), role)
     y, x, b, r = box(s)
     bg = mode(g)
@@ -118,7 +121,7 @@ def discover(examples):
         key = signature, rule.split(":")[-1]
         ranked.append((delta, key in seen, rule))
         seen.add(key)
-    return [r for _, _, r in sorted(ranked, key=lambda row: row[:2])]
+    return joins(examples) + [r for _, _, r in sorted(ranked, key=lambda row: row[:2])]
 
 
 def replay(examples, query, rule):
@@ -207,7 +210,7 @@ class Evolution(Constructor):
     def select(self, candidates, history):
         if self.bank is None:
             return super().select(candidates, history)
-        if self.policy == "independent":
+        if self.policy == "independent" or candidates[0].startswith("evo:relation:"):
             return candidates[0]
         parents = [r for r in history if r["selected"].startswith("evo:")]
         if not parents:
@@ -232,7 +235,7 @@ class Evolution(Constructor):
         first = failures[0]
         if first["observed"] != first["expected"]:
             order = [2, 1, 4, 3]
-        elif first["component_delta"] != 0 or p[3] in ("fill", "mask", "erase"):
+        elif first.get("component_delta") != 0 or p[3] in ("fill", "mask", "erase"):
             order = [3, 2, 1, 4]
         else:
             order = [4, 3, 2, 1]
