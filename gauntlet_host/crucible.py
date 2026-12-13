@@ -182,7 +182,7 @@ class Blueprint(Lean):
 
 
 def build(p, lean, symmetry):
-    from .crucible_grid import Composition
+    from .crucible_grid import grid_adapter
 
     keys = set(p)
     if symmetry:
@@ -198,5 +198,5 @@ def build(p, lean, symmetry):
     if p.get("domain") == "pairs" and keys - {"candidate"} == {"domain", "max_value", "offsets"}:
         return Pairs(p)
     if p.get("domain") == "grid" and keys - {"incumbent"} == {"domain", "examples", "query"}:
-        return Composition(p)
+        return grid_adapter(p)
     raise ValueError("unsupported Crucible input")

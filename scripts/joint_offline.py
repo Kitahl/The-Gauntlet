@@ -91,63 +91,100 @@ def main(a, out):
         )
 
     rows = {}
+    sealed = {effort: read("sealed-" + effort + ".json")["answers"] for effort in ("low", "high")}
     for k in cfg["ids"]:
-        demos = [dict(x=grid(r["input"]), y=grid(r["output"])) for r in task(k)["train"]]
-        query = grid(task(k)["test"][0]["input"])
-        packet = dict(domain="grid", examples=demos, query=query)
-        rows[k] = {
-            arm: solve(
-                packet, adaptive=arm != "fixed", symmetry=arm == "reflection", slots=24, seconds=60
-            )
-            for arm in ("fixed", "adaptive", "reflection")
-        }
-        # Preservation controls. Never supply the frozen draft to candidate generation.
-        for effort in ("low", "high"):
-            draft = read("sealed-" + effort + ".json")["answers"][k][0]
-            rows[k]["draft_" + effort] = solve(dict(packet, incumbent=draft), slots=24, seconds=60)
-            if rows[k]["draft_" + effort]["final"]["submission"] != draft:
-                raise ValueError("submission changed")
+        puzzle = task(k)
+        demos = [dict(x=grid(r["input"]), y=grid(r["output"])) for r in puzzle["train"]]
+        rows[k] = []
+        resize = any((len(d["x"]), len(d["x"][0])) != (len(d["y"]), len(d["y"][0])) for d in demos)
+        for i, test in enumerate(puzzle["test"]):
+            packet = dict(domain="grid", examples=demos, query=grid(test["input"]))
+            by_arm = {"crucible": solve(packet, crucible=True, slots=24, seconds=60)}
+            for arm in ("fixed", "adaptive", "reflection"):
+                if resize:
+                    by_arm[arm] = dict(
+                        status="UNSUPPORTED_SIZE_CHANGE", final=dict(submission=None)
+                    )
+                else:
+                    by_arm[arm] = solve(
+                        packet,
+                        adaptive=arm != "fixed",
+                        symmetry=arm == "reflection",
+                        slots=24,
+                        seconds=60,
+                    )
+            for effort, answers in sealed.items():
+                drafts = answers.get(k, [])
+                draft = drafts[i] if i < len(drafts) else None
+                if draft is None:
+                    by_arm["draft_" + effort] = dict(status="NO_DRAFT", final=dict(submission=None))
+                    continue
+                by_arm["draft_" + effort] = solve(
+                    dict(packet, incumbent=draft), crucible=resize, slots=24, seconds=60
+                )
+                if by_arm["draft_" + effort]["final"]["submission"] != draft:
+                    raise ValueError("submission changed")
+            rows[k].append(by_arm)
     save("frozen.json", rows)
-    score(rows, task, read, save, grid)
-
-
-def score(rows, task, read, save, grid):
     result = dict(
         seal=digest(rows),
         model_calls=0,
         revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         cases={},
+        test_scope="ALL_INPUTS",
     )
-    for k, arms in rows.items():
-        test = task(k)["test"][0]
-        gold = grid(test["output"])
-        initial = grid(test["input"])
-
-        def errors(g):
-            if g is None:
-                return {"exact": False, "abstained": True}
-            triples = [
-                (i, a, b)
-                for ri, ra, rb in zip(initial, g, gold, strict=True)
-                for i, a, b in zip(ri, ra, rb, strict=True)
-            ]
-            return dict(
-                exact=g == gold,
-                missed=sum(i == a != b for i, a, b in triples),
-                extra=sum(i == b != a for i, a, b in triples),
-                wrong_value=sum(len({i, a, b}) == 3 for i, a, b in triples),
-            )
-
-        summary = {arm: errors(row["final"]["submission"]) for arm, row in arms.items()}
-        for effort in ["low", "high"]:
-            summary[effort] = errors(read("sealed-" + effort + ".json")["answers"][k][0])
+    for k, queries in rows.items():
+        tests = [dict(input=grid(t["input"]), output=grid(t["output"])) for t in task(k)["test"]]
+        summary = {
+            arm: score_inputs(tests, [q[arm]["final"]["submission"] for q in queries])
+            for arm in queries[0]
+        }
+        for effort, answers in sealed.items():
+            drafts = answers.get(k, [])
+            summary[effort] = score_inputs(tests, drafts + [None] * (len(tests) - len(drafts)))
         result["cases"][k] = summary
-        print(
-            k,
-            summary,
-            [(r["selected"], r["observation"]["errors"]) for r in arms["adaptive"]["history"]],
-        )
     save("scores.json", result)
+
+
+def score_inputs(tests, predictions):
+    """A task earns exact credit only if every first submission matches."""
+    if not tests or len(predictions) != len(tests):
+        raise ValueError("one prediction or explicit abstention per input required")
+    inputs = [
+        grid_errors(t["input"], t["output"], p) for t, p in zip(tests, predictions, strict=True)
+    ]
+    return dict(exact=all(t["exact"] for t in inputs), inputs=inputs)
+
+
+def grid_errors(initial, gold, prediction):
+    """Compare exact outputs even when the task changes dimensions."""
+    if prediction is None:
+        return dict(exact=False, abstained=True)
+
+    def shape(grid):
+        return tuple(map(len, grid))
+
+    result = dict(exact=prediction == gold)
+    if shape(prediction) != shape(gold):
+        return dict(result, dimension_mismatch=True, edit_breakdown_available=False)
+    if shape(initial) != shape(gold):
+        return dict(
+            result,
+            dimension_mismatch=False,
+            edit_breakdown_available=False,
+            wrong_output_cells=sum(
+                a != b for ra, rb in zip(prediction, gold) for a, b in zip(ra, rb)
+            ),
+        )
+    triples = [
+        (i, a, b) for ri, ra, rb in zip(initial, prediction, gold) for i, a, b in zip(ri, ra, rb)
+    ]
+    return dict(
+        result,
+        missed=sum(i == a != b for i, a, b in triples),
+        extra=sum(i == b != a for i, a, b in triples),
+        wrong_value=sum(len({i, a, b}) == 3 for i, a, b in triples),
+    )
 
 
 if __name__ == "__main__":

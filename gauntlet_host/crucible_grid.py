@@ -1,5 +1,6 @@
 """Infer a shared motion and pointwise substitution. Keep every tied hypothesis."""
 
+from .arc_dev import Programs, box, colors, components, lines, residual
 from .merged_grid import Synthesis, apply
 from .specialist import digest
 
@@ -168,18 +169,107 @@ class Composition(Synthesis):
 
     def finish(self, history, status):
         result = super().finish(history, status)
-        groups = {}
-        for row in history:
-            prediction = row["observation"].get("prediction")
-            if prediction and status != "TIMEOUT":
-                groups.setdefault(digest(prediction), dict(grid=prediction, rules=[]))[
-                    "rules"
-                ].append(row["selected"])
-        unresolved = [
-            dict(rule=r["selected"], witness=r["observation"]["unresolved"])
-            for r in history
-            if r["observation"].get("unresolved")
-        ]
-        return dict(
-            result, candidates=list(groups.values()), scope="DEMOS_ONLY", unresolved=unresolved
+        return grouped(result, history, status)
+
+
+def grouped(result, history, status):
+    groups = {}
+    for row in history:
+        prediction = row["observation"].get("prediction")
+        if prediction and status != "TIMEOUT":
+            groups.setdefault(digest(prediction), dict(grid=prediction, rules=[]))["rules"].append(
+                row["selected"]
+            )
+    unresolved = [
+        dict(rule=r["selected"], witness=r["observation"]["unresolved"])
+        for r in history
+        if r["observation"].get("unresolved")
+    ]
+    return dict(result, candidates=list(groups.values()), scope="DEMOS_ONLY", unresolved=unresolved)
+
+
+def match_regions(grid):
+    """Match four-connected, enclosed void counts across two nested rectangle scales."""
+    # A background may occupy fewer cells than a single destination panel.
+    outcomes = [_match_regions(grid, bg) for bg in sorted(colors(grid))]
+    fits = [r for r in outcomes if r[0]]
+    if len(fits) != 1:
+        return None, dict(
+            kind="AMBIGUOUS_BACKGROUND" if fits else "NO_MATCH",
+            reasons=[d["kind"] for g, d in outcomes if not g],
         )
+    return fits[0]
+
+
+def _match_regions(grid, bg):
+    parts = []
+    for c, points in colors(grid).items():
+        if c == bg:
+            continue
+        for part in components(points):
+            y, x, u, v = box(part)
+            rect = {(i, j) for i in range(y, u) for j in range(x, v)}
+            voids = rect - part
+            if any(grid[i][j] != bg or i in (y, u - 1) or j in (x, v - 1) for i, j in voids):
+                return None, dict(kind="OPEN_OR_MIXED_BORDER")
+            parts.append((u - y, v - x, y, x, c, part, sum(1 for _ in components(voids))))
+    if len(parts) < 2 or len(parts) % 2:
+        return None, dict(kind="UNPAIRED_REGIONS")
+    h, w = max(p[:2] for p in parts)
+    targets = [p for p in parts if p[:2] == (h, w)]
+    sources = [p for p in parts if p[:2] == (h - 2, w - 2)]
+    if len(sources) != len(targets) or len(targets) * 2 != len(parts):
+        return None, dict(kind="INCOMPATIBLE_SIZES")
+    tiles = {s[-1]: s for s in sources}
+    if len(tiles) != len(sources) or sorted(tiles) != sorted(t[-1] for t in targets):
+        return None, dict(kind="NO_UNIQUE_REGION_MATCH")
+    top = min(t[2] for t in targets)
+    left = min(t[3] for t in targets)
+    height = max(t[2] for t in targets) - top + h
+    width = max(t[3] for t in targets) - left + w
+    if height * width != len(targets) * h * w:
+        return None, dict(kind="INCOMPLETE_LAYOUT")
+    out = [[None] * width for _ in range(height)]
+    bindings = []
+    for _, _, y, x, base, _, key in targets:
+        _, _, sy, sx, ink, shape, _ = tiles[key]
+        for dy in range(h):
+            for dx in range(w):
+                i, j = y - top + dy, x - left + dx
+                if out[i][j] is not None:
+                    return None, dict(kind="OVERLAPPING_DESTINATIONS")
+                out[i][j] = ink if (sy + dy - 1, sx + dx - 1) in shape else base
+        bindings.append(dict(regions=key, source=[sy, sx], destination=[y - top, x - left]))
+    return lines(out), bindings
+
+
+class Resize(Programs):
+    """Reuse the existing shape-changing program bank under Crucible's budget."""
+
+    def generate(self, history, adaptive):
+        rules = super().generate(history, adaptive)
+        if not any(r["selected"] == "match-regions" for r in history):
+            rules.insert(0, "match-regions")
+        return rules
+
+    def check(self, rule, remaining):
+        if rule != "match-regions":
+            return super().check(rule, remaining)
+        errors = []
+        for example in self.examples:
+            g, _ = match_regions(example["x"])
+            errors.append(residual(g, example["y"]) if g else sum(map(len, example["y"])))
+        result = dict(state="OBSERVED", errors=errors, conflicts=[], prediction=None)
+        if not any(errors):
+            prediction, detail = match_regions(self.query)
+            result["prediction"] = prediction
+            result["bindings" if prediction else "unresolved"] = detail
+        return result
+
+    def finish(self, history, status):
+        return grouped(super().finish(history, status), history, status)
+
+
+def grid_adapter(packet):
+    resize = Resize(packet["examples"], packet["query"], packet.get("incumbent"))
+    return resize if resize.resize else Composition(packet)
