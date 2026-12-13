@@ -38,6 +38,20 @@ class AdaptiveTests(unittest.TestCase):
             self.assertEqual(r["next_probe"]["separated_pairs"], 4)
             data["contrast_plan"]["probes"][0 if expected == "TIE" else 1]["applicable"] = False
 
+    def test_complementary_duplicates_identify_missing_pair(self):
+        data = make()
+        data["feedback"]["features"] = []
+        probes = data["contrast_plan"]["probes"]
+        probes[1]["predictions"] = {
+            k: ("MET" if v == "NOT_MET" else "NOT_MET") for k, v in probes[0]["predictions"].items()
+        }
+        r = feedback(data)
+        self.assertEqual(r["trigger"], "TIE")
+        self.assertEqual(r["need_distinction"], ["b", "c"])
+        self.assertFalse(r["alternatives"])
+        data["contrast_plan"]["remaining_budget"] = 0
+        self.assertIsNone(feedback(data)["need_distinction"])
+
     def test_not_worth_cost(self):
         data = make()
         for cost in [2, 3]:

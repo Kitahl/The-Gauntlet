@@ -3,6 +3,7 @@
 import re
 from copy import deepcopy
 from fractions import Fraction
+from itertools import combinations
 
 from gauntlet_host.specialist import digest
 
@@ -113,6 +114,16 @@ def _rank(params, generated, used, guard, actions):
         dict(id=c["id"], cost=c["cost"], ratio=[c["separated_pairs"], c["cost"]], skip=None)
         for c in candidates
     )
+    # A tie may just be two descriptions of the same partition. Ask for
+    # a missing distinction instead of pretending another sensor exists.
+    offered = {c["id"] for c in base["choices"] if not c["skip"]}
+    predictions = [p["predictions"] for p in current["probes"] if p["id"] in offered]
+    predictions.extend(generated[c["id"]][0]["predictions"] for c in candidates)
+    base["uncovered_pairs"] = [
+        [a, b]
+        for a, b in combinations(base["surviving_hypotheses"], 2)
+        if not any({p[a], p[b]} == MEASURED for p in predictions)
+    ]
     return base
 
 
@@ -218,6 +229,12 @@ def feedback(packet):
         spent=sum(costs[k] for k in used),
         history=history,
         stalled=sorted(guard.stalled),
+        need_distinction=result["uncovered_pairs"][0]
+        if result["uncovered_pairs"]
+        and guard.state is not None
+        and params["remaining_budget"] > 0
+        and result["trigger"] in {"TIE", "WEAK", "NO_SPLIT"}
+        else None,
         revision=revision,
     )
     return result

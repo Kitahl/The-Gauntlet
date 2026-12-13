@@ -237,6 +237,7 @@ def prepare(args, task, prompt):
                 view.update(
                     feedback=dict(
                         trigger=plan["trigger"],
+                        need_distinction=plan["need_distinction"],
                         stalled=plan["stalled"],
                         survivors=plan["surviving_hypotheses"],
                         last_progress=plan["history"][-1]["progress"] if plan["history"] else None,
