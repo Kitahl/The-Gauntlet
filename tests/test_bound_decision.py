@@ -257,6 +257,42 @@ class HandoffTests(unittest.TestCase):
             self.assertIn("LEAN_UNAVAILABLE", self.prompt)
             self.assertEqual(self.log["summary"]["state"], "UNKNOWN")
 
+    def test_projection_handoff(self):
+        self.write(
+            dict(
+                ordering=dict(
+                    items=["lamp", "bench", "blue vase"],
+                    constraints=["The blue vase is the second from the right"],
+                    query={"at": 2},
+                )
+            )
+        )
+        result = json.loads(self.turn("--consistent-answer", "--compact-advice"))
+        self.assertEqual(result["choice"], {"answer": "blue vase", "orders": 2})
+        self.assertIsNone(json.loads(self.turn("--consistent-answer", change=True))["choice"])
+
+    def test_proof_transport(self):
+        self.write({"statement": "True", "lemmas": ["True.intro"]})
+        lean = self.path.with_name("lean.exe")
+        lean.touch()
+        item = dict(declaration="theorem originalGoal : True := True.intro", replay="PASSED")
+        item.update(digest=digest(item["declaration"]))
+        doc = dict(
+            evidence=dict(state="VERIFIED", evidence_ref="test"),
+            advice=dict(
+                source_revision="test",
+                lean_ns=1,
+                status="CHECKED",
+                independent_replay="PASSED",
+                proof=item,
+            ),
+        )
+        with patch("gauntlet_host.advice.call", return_value=doc) as call:
+            flags = ["--consistent-answer", "--kind", "PROOF", "--specialist-lean", str(lean)]
+            self.assertEqual(json.loads(self.turn(*flags, reply="sorry"))["choice"], item)
+            self.assertIn("--export-proof", call.call_args.args[1])
+            self.assertIsNone(json.loads(self.turn(*flags, change=True))["choice"])
+
     def test_timeout_charged(self):
         with patch(
             "gauntlet_host.advice.call", side_effect=subprocess.TimeoutExpired("specialist", 165)

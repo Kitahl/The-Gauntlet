@@ -133,7 +133,8 @@ def prepare(args, task, prompt):
     packet = read(args.specialist_input)
     diag = "contrast_plan" in packet
     proof = set(packet) == {"statement", "lemmas"}
-    if args.consistent_answer and not diag:
+    order = set(packet) == {"ordering"}
+    if args.consistent_answer and not (diag or proof or order):
         raise ValueError
     if not proof and (args.local_project or args.local_chain or args.specialist_lean):
         raise ValueError
@@ -144,7 +145,10 @@ def prepare(args, task, prompt):
     ]
     skip = None
     tool = "diagnose" if diag else "prove" if proof else None
-    if diag:
+    if order:
+        tool = "order"
+        argv = ["foundry", "order"]
+    elif diag:
         argv = ["diagnose", "--consistent", "--task-id", task]
     elif proof:
         lean = args.specialist_lean
@@ -156,10 +160,14 @@ def prepare(args, task, prompt):
             raise ValueError
         else:
             argv = ["foundry", "prove", "--replay", "--lean", str(lean), *(flags or ["--stock"])]
+            if args.consistent_answer:
+                argv.append("--export-proof")
     elif args.selective and packet == {}:
         skip = "NO_TYPED_REQUEST"
     else:
         raise ValueError
+
+    from .foundry.ordering import LIMIT
 
     ctx = dict(
         schema="bastion.advice.v1",
@@ -169,13 +177,15 @@ def prepare(args, task, prompt):
         context_hash=digest([task, args.kind, prompt, args.claim]),
         input_digest=digest(packet),
         goal_hash=digest(packet.get("statement", packet.get("contrast_plan", packet))),
-        unit="probe_units" if diag else "fallback_steps",
+        unit="probe_units" if diag else "search_nodes" if order else "fallback_steps",
         policy="selective" if args.selective else "fixed",
         tool=tool,
         flags=flags,
         toolchain=sys.implementation.cache_tag,
         remaining_budget=packet["contrast_plan"]["remaining_budget"]
         if diag
+        else LIMIT
+        if order
         else (32 if flags else 0),
     )
     doc = None
@@ -221,9 +231,29 @@ def prepare(args, task, prompt):
                 remaining=bound["remaining_budget"],
                 unavailable=[p["id"] for p in bound["choices"] if p["skip"] == "unavailable"],
             )
+        elif order:
+            ctx.update(implementation=advice["source_revision"])
+            cost.update(nodes=advice["nodes"])
+            if (
+                ev["state"] == "VERIFIED"
+                and advice["complete"]
+                and advice["status"] == "UNIQUE_ANSWER"
+            ):
+                bound = dict(answer=advice["answer"], orders=advice["orders"])
+            view.update(action=bound, reason=advice["status"])
         else:
             ctx.update(implementation=advice["source_revision"], toolchain=str(lean))
             cost.update(lean_ns=advice["lean_ns"])
+            if args.consistent_answer and ev["state"] == "VERIFIED":
+                item = advice.get("proof")
+                if (
+                    advice["independent_replay"] != "PASSED"
+                    or not item
+                    or item["replay"] != "PASSED"
+                    or digest(item["declaration"]) != item["digest"]
+                ):
+                    raise ValueError("unbound proof")
+                bound = item
             view.update(
                 action=advice.get("winner"),
                 reason=advice["status"],
@@ -256,7 +286,12 @@ def prepare(args, task, prompt):
     message = attach(prompt, log, args.compact_advice)
     if not args.consistent_answer:
         return message, None
-    message += "\nReturn only the proposed action object as JSON."
+    if order:
+        message += "\nThe host returns only a unique answer to the declared constraints."
+    elif proof:
+        message += "\nThe host will return only a replayed declaration for the supplied target."
+    else:
+        message += "\nReturn only the proposed action object as JSON."
 
     def finish(worker):
         if worker.status is not WorkerStatus.OK or worker.task_id != task:
@@ -265,7 +300,13 @@ def prepare(args, task, prompt):
             valid = bound is not None and digest(read(args.specialist_input)) == ctx["input_digest"]
         except (ValueError, OSError, RecursionError, TypeError):
             valid = False
-        if valid:
+        if proof or order:
+            result = dict(
+                status=view["reason"] if valid else "STALE_INPUT" if bound else view["reason"],
+                choice=bound if valid else None,
+                input_digest=ctx["input_digest"],
+            )
+        elif valid:
             try:
                 proposal = json.loads(
                     worker.payload.get("final_response"), object_pairs_hook=unique

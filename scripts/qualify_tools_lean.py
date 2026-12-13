@@ -68,6 +68,8 @@ def main():
 
         def prove(name, stmt, lemmas, flags, expected):
             packet = dict(statement=stmt, lemmas=lemmas)
+            if expected:
+                flags = [*flags, "--export-proof"]
             path.write_text(json.dumps(packet))
             log.append(dict(input=packet))
             proc = run(
@@ -94,6 +96,8 @@ def main():
             assert result["status"] != "TIMEOUT" and result["winner"] == expected, result
             if expected:
                 assert result["independent_replay"] == "PASSED"
+                assert result["proof"]["replay"] == "PASSED"
+                assert result["proof"]["declaration"].startswith("theorem originalGoal : ")
             else:
                 assert result["status"] == "UNKNOWN" and "error:" in result["diagnostics"]
             return result
