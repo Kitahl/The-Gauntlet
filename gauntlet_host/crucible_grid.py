@@ -254,16 +254,60 @@ def _match_regions(grid, bg):
     return lines(out), bindings
 
 
+def _stripes(grid, axis):
+    rows = grid if axis == "row" else lines(zip(*grid))
+    if any(len(set(row)) != 1 for row in rows):
+        return None
+    return "".join(row[0] for row in rows)
+
+
+def _ring_rules(examples):
+    """Infer the geometry from demonstrations. Each direction uses its own check."""
+    for axis in ("row", "column"):
+        offsets = set()
+        for example in examples:
+            profile = _stripes(example["x"], axis)
+            if not profile or len(set(profile)) < 2:
+                break
+            target = example["y"]
+            n = 2 * len(profile)
+            offsets.add((len(target) - n, len(target[0]) - n))
+        else:
+            if len(offsets) == 1:
+                dy, dx = offsets.pop()
+                # Allow a shared center line or one unused terminal stripe.
+                if -2 <= dy <= 0 and -2 <= dx <= 0:
+                    for order in ("forward", "reverse"):
+                        yield f"rings:{axis}:{order}:{dy}:{dx}"
+
+
+def _rings(grid, rule):
+    _, axis, order, dy, dx = rule.split(":")
+    profile = _stripes(grid, axis)
+    if not profile:
+        return None
+    if order == "reverse":
+        profile = profile[::-1]
+    h, w = 2 * len(profile) + int(dy), 2 * len(profile) + int(dx)
+    if not (1 <= h <= 30 and 1 <= w <= 30):
+        return None
+    return ["".join(profile[min(i, j, h - i - 1, w - j - 1)] for j in range(w)) for i in range(h)]
+
+
 class Resize(Programs):
     """Reuse the existing shape-changing program bank under Crucible's budget."""
 
     def generate(self, history, adaptive):
         rules = super().generate(history, adaptive)
-        if not any(r["selected"] == "match-regions" for r in history):
-            rules.insert(0, "match-regions")
-        return rules
+        tried = {r["selected"] for r in history}
+        extra = ["match-regions", *_ring_rules(self.examples)]
+        return [rule for rule in extra if rule not in tried] + rules
 
     def check(self, rule, remaining):
+        if rule.startswith("rings:"):
+            errors = [residual(_rings(e["x"], rule), e["y"]) for e in self.examples]
+            prediction = None if any(errors) else _rings(self.query, rule)
+            return dict(state="OBSERVED", errors=errors, conflicts=[], prediction=prediction)
         if rule != "match-regions":
             return super().check(rule, remaining)
         errors = []
