@@ -38,6 +38,20 @@ def parse(fact, items):
 COUNTS = "zero one two three four five six seven eight".split()
 
 
+# Each axis is oriented from its low end to its high end.
+SCALES = {
+    "price": (
+        ("cheaper", "less expensive"),
+        ("pricier", "more expensive"),
+        ("cheapest", "least expensive"),
+        ("priciest", "most expensive"),
+    ),
+    "height": (("shorter",), ("taller",), ("shortest",), ("tallest",)),
+    "weight": (("lighter",), ("heavier",), ("lightest",), ("heaviest",)),
+    "age": (("older",), ("newer",), ("oldest",), ("newest",)),
+}
+
+
 def _clause(fact, items):
     """Keep different order conventions separate throughout one problem."""
     for a in items:
@@ -53,18 +67,24 @@ def _clause(fact, items):
                     return "rank", ["at", a, i]
                 if tail == f"{word}-to-last" or (i == 1 and tail == "last"):
                     return "rank", ["at", a, len(items) + 1 - i]
-        prefix = f"The {a} is "
-        if fact.startswith(prefix):
+        for verb in ("is", "are"):
+            prefix = f"The {a} {verb} "
+            if not fact.startswith(prefix):
+                continue
             tail = fact[len(prefix) :]
-            for b in items:
-                if tail == f"older than the {b}":
-                    return "age", ["before", a, b]
-                if tail == f"newer than the {b}":
-                    return "age", ["before", b, a]
-            for i, word in enumerate(ORDINAL[: len(items)], 1):
-                for edge, k in [("oldest", i), ("newest", len(items) + 1 - i)]:
-                    if tail == f"the {word}-{edge}" or (i == 1 and tail == f"the {edge}"):
-                        return "age", ["at", a, k]
+            for axis, (low, high, first, last) in SCALES.items():
+                for b in items:
+                    if any(tail == f"{cmp} than the {b}" for cmp in low):
+                        return axis, ["before", a, b]
+                    if any(tail == f"{cmp} than the {b}" for cmp in high):
+                        return axis, ["before", b, a]
+                for i, word in enumerate(ORDINAL[: len(items)], 1):
+                    for edges, k in [(first, i), (last, len(items) + 1 - i)]:
+                        for edge in edges:
+                            if tail in (f"the {word}-{edge}", f"the {word} {edge}") or (
+                                i == 1 and tail == f"the {edge}"
+                            ):
+                                return axis, ["at", a, k]
     return "space", parse(fact, items)
 
 
@@ -89,7 +109,8 @@ def read_question(text):
             raise ValueError
         heading, *facts = facts[1:]
     inventory = re.fullmatch(
-        r"(?:(?:On|In|At) (?:a|an|the) [a-z]+(?: [a-z]+){0,3}, there|There) (?:are|were) (\w+) [a-z]+: (.+)",
+        r"(?:(?:(?:On|In|At) (?:a|an|the) [a-z]+(?: [a-z]+){0,3}, there|There) (?:are|were)"
+        r"|(?:A|An|The) [a-z]+(?: [a-z]+){0,3} (?:sells|offers|lists|has|contains)) (\w+) [a-z]+: (.+)",
         heading,
     )
     if not inventory or (expected and expected[1] != inventory[1]) or not 1 <= len(facts) <= 64:
@@ -101,7 +122,9 @@ def read_question(text):
         or inventory[1] != COUNTS[len(items)]
         or len(set(items)) != len(items)
         or any(
-            not NAME.fullmatch(x) or len(x) > 48 or set(x.split()) & {"and", "is", "finished"}
+            not NAME.fullmatch(x)
+            or len(x) > 48
+            or set(x.split()) & {"and", "is", "are", "finished"}
             for x in items
         )
     ):
