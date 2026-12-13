@@ -197,7 +197,7 @@ def build(p, lean, symmetry):
         return Blueprint(p["statement"], lean)
     if p.get("domain") == "pairs" and keys - {"candidate"} == {"domain", "max_value", "offsets"}:
         return Pairs(p)
-    if p.get("domain") == "grid" and keys - {"incumbent", "synthesize"} == {
+    if p.get("domain") == "grid" and keys - {"incumbent", "synthesize", "evolve"} == {
         "domain",
         "examples",
         "query",
@@ -205,6 +205,12 @@ def build(p, lean, symmetry):
         if type(p.get("synthesize", False)) is not bool:
             raise ValueError("expected boolean synthesize")
         base = grid_adapter(p)
+        if "evolve" in p:
+            if not p.get("synthesize") or p["evolve"] not in ("independent", "guided"):
+                raise ValueError("invalid evolution policy")
+            from .crucible_evolution import Evolution
+
+            return Evolution(base, p["evolve"])
         if p.get("synthesize"):
             from .crucible_synthesis import Constructor
 
