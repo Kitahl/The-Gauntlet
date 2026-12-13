@@ -4,6 +4,7 @@ Run from this checkout with Python 3.12 or later. All inputs are local. The exis
 
 ```powershell
 python -B -X utf8 -m gauntlet_host.cli merged --crucible --trace --input examples/crucible/pairs.json
+python -B -X utf8 -m gauntlet_host.cli merged --crucible --trace --input examples/crucible/guard.json
 python -B -X utf8 -m gauntlet_host.cli merged --crucible --trace --input examples/crucible/grid.json
 python -B -X utf8 -m gauntlet_host.cli merged --crucible --trace --input examples/crucible/lean.json --slots 2 --seconds 150 --lean "$HOME/.elan/toolchains/leanprover--lean4---v4.33.1/bin/lean.exe"
 python -B -X utf8 -m unittest discover -s tests -p test_crucible.py
@@ -12,6 +13,8 @@ python -B -X utf8 -m unittest discover -s tests -p test_crucible.py
 Supply a trusted, absolute Lean executable for proofs. Use --fixed for the alternate order, keeping the same slots and seconds. Each slot covers one candidate check. A check may include several bounded deterministic operations. The time budget covers the shared loop including generation, checking and finalization. Timeouts withhold late results. The deadline is cooperative in Python. Lean has a subprocess timeout. Use an external supervisor for hard process containment. Input parsing and exporting receipts are outside the loop.
 
 ## What the adapters discover
+
+**Rational equations.** Dot's guarded polynomial transformation solves N(x)/D(x)=rhs over the rationals. Use ascending integer coefficient lists of length 1–3 and integer rhs, with absolute values at most 10⁹. Keep D(x)≠0 when solving N(x)−rhs D(x)=0. Verify the factorization or discriminant and substitute candidates in the original equation. The example excludes 1 and returns an empty solution set. An identity on an infinite domain returns UNKNOWN. An identically zero denominator leaves an empty domain. This route is available only with --crucible.
 
 **Pairs.** Input is a nonempty set of up to 12 distinct distances in 1..48, a maximum value N in 1..48 and optionally a list of 1..4096 positive integers at most N. Decide existence of a nonempty multiset on 1..N, with unlimited multiplicity, that can be partitioned separately into pairs at each distance. A supplied candidate is a suggestion. Mastermind chooses between tests of the minimum's possible mates. A failure refutes this candidate. If those tests pass, replay all remaining pairs. The smallest unused point must be a lower endpoint. This gives a forced original-domain check.
 

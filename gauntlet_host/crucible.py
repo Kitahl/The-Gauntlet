@@ -146,6 +146,10 @@ def build(p, lean, symmetry):
     keys = set(p)
     if symmetry:
         raise ValueError("reflection is not an assumed invariant in Crucible")
+    if p.get("domain") == "rational_equation":
+        from .crucible_rational import RationalEquation
+
+        return RationalEquation(p)
     if p.get("domain") == "lean" and keys == {"domain", "statement"} and lean:
         if len(str(p["statement"])) > 2500:
             raise ValueError("oversized term")
