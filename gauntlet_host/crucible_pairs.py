@@ -107,7 +107,11 @@ class Bound(Exception):
     pass
 
 
-def eliminate(rows, dimension, deadline):
+MAX_FREE = 10
+MAX_PROJECTIONS = 12000
+
+
+def eliminate(rows, dimension, deadline, *, budget=None):
     """Fourier-Motzkin with exact back substitution. Rows encode c + a.x >= 0."""
     levels = []
     sizes = []
@@ -131,8 +135,11 @@ def eliminate(rows, dimension, deadline):
         pos = [r for r in rows if r[-1] > 0]
         neg = [r for r in rows if r[-1] < 0]
         sizes.append([len(pos), len(neg)])
-        if len(pos) * len(neg) > 12000:
+        pairs = len(pos) * len(neg)
+        if pairs > MAX_PROJECTIONS or (budget is not None and pairs > budget[0]):
             raise Bound
+        if budget is not None:
+            budget[0] -= pairs
         derived = {r[:-1]: evidence[r] for r in rows if not r[-1]}
         for a in pos:
             for b in neg:
@@ -166,6 +173,77 @@ def eliminate(rows, dimension, deadline):
         sol.append(max(lo) if lo else min(hi) if hi else Fraction(0))
     scale = lcm(*(v.denominator for v in sol))
     return [int(v * scale) for v in sol], sizes, None
+
+
+def project(rows, dim, deadline, trace):
+    """Solve an outer relaxation, adding the most violated obligation on each failure.
+
+    A translated witness and its reflection about (N+1)/2 can be added. Splits
+    survive this operation because multiplicities are free. The common LCM is
+    reciprocal, so the symmetric histogram has reciprocal multiplier H. Folding
+    is complete for this existence question only. Always replay the full system.
+    """
+    source = sorted(rows)
+    if dim <= 1:
+        return eliminate(rows, dim, deadline)
+    mirror = [min(i, dim - i) for i in range(dim + 1)]
+    reduced = dim // 2
+    folded = {}
+    for i, row in enumerate(source):
+        values = [0] * (reduced + 1)
+        for v, j in zip(row, mirror, strict=True):
+            values[j] += v
+        folded.setdefault(tuple(values), i)
+    # Any contradiction will be expanded to a certificate on the original rows.
+    trace["projection"] = dict(
+        kind="reflection_sum.v1", columns=mirror, dimension=reduced, count=len(folded), added=[]
+    )
+    projection = trace["projection"]
+    active = set()
+    budget = [MAX_PROJECTIONS]
+    sizes = []
+    h = [1] + [0] * reduced
+    for _ in range(64):
+        if monotonic() > deadline:
+            raise TimeoutError
+        worst = min(folded, key=lambda r: sum(x * y for x, y in zip(r, h, strict=True)))
+        score = sum(x * y for x, y in zip(worst, h, strict=True))
+        if score >= 0:
+            full = [h[i] for i in mirror]
+            if any(sum(x * y for x, y in zip(r, full, strict=True)) < 0 for r in rows):
+                raise ArithmeticError("lost projection constraint")
+            return full, sizes, None
+        if worst in active:
+            raise ArithmeticError("unsatisfied active constraint")
+        projection["added"].append([folded[worst], score])
+        active.add(worst)
+        try:
+            h, work, proof = eliminate(active, reduced, deadline, budget=budget)
+        finally:
+            projection["pairs_processed"] = MAX_PROJECTIONS - budget[0]
+        sizes.extend(work)
+        if h is None:
+            ordered = sorted(active)
+            # A row plus its reflection contributes the folded coefficients on
+            # both sides. The middle coefficient (if present) doubles but sums
+            # to zero. Endpoints both sum to c<0. Cancel the free far endpoint
+            # with -c times the original nonnegative highest coefficient row.
+            index = {r: i for i, r in enumerate(source)}
+            weights = Counter()
+            constant = Fraction()
+            for i, n, d in proof:
+                weight = Fraction(n, d)
+                original = folded[ordered[i]]
+                weights[original] += weight
+                weights[index[source[original][::-1]]] += weight
+                constant += ordered[i][0] * weight
+            weights[index[(0,) * dim + (1,)]] -= constant
+            return (
+                None,
+                sizes,
+                [[i, v.numerator, v.denominator] for i, v in sorted(weights.items())],
+            )
+    raise Bound
 
 
 def check_conflict(rows, proof):
@@ -251,8 +329,10 @@ class Pairs:
             )
             if dim < 0:
                 return impossible("DEGREE")
-            if dim > 10:
+            if dim // 2 > MAX_FREE:
                 return dict(state="UNKNOWN", reason="DIMENSION_CAP", trace=trace)
+            if common != common[::-1]:
+                raise ArithmeticError("nonreciprocal common factor")
             rows = set()
             trace["quotient_bases"] = {}
             for step in self.steps:
@@ -262,7 +342,7 @@ class Pairs:
                     rows.add(tuple(q[k - j] if 0 <= k - j < len(q) else 0 for j in range(dim + 1)))
             trace["inequalities"] = sorted(map(list, rows))
             try:
-                h, sizes, certificate = eliminate(rows, dim, deadline)
+                h, sizes, certificate = project(rows, dim, deadline, trace)
             except Bound:
                 return dict(state="UNKNOWN", reason="ELIMINATION_CAP", trace=trace)
             trace["elimination"] = sizes

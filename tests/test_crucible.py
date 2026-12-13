@@ -105,10 +105,54 @@ class Tests(unittest.TestCase):
     def test_limits(self):
         self.assertEqual(run(load("pairs"), slots=1)["final"]["result"], "UNKNOWN")
         self.assertEqual(pairs(48, list(range(1, 10)))["final"]["result"], "EXISTS")
-        self.assertEqual(pairs(39, [1, 3, 5, 7, 9, 15])["final"]["reason"], "DIMENSION_CAP")
+        with patch("gauntlet_host.crucible_pairs.MAX_FREE", 4):
+            self.assertEqual(pairs(39, [1, 3, 5, 7, 9, 15])["final"]["reason"], "DIMENSION_CAP")
+        with patch("gauntlet_host.crucible_pairs.MAX_PROJECTIONS", 0):
+            self.assertEqual(pairs(24, [3, 5, 7, 9])["final"]["reason"], "ELIMINATION_CAP")
         self.assertEqual(pairs(2, [2])["final"]["certificate"], "DEGREE")
         with patch("gauntlet_host.crucible_pairs.eliminate", side_effect=TimeoutError):
             self.assertEqual(pairs(12, [1, 2, 3, 6])["final"]["result"], "UNKNOWN")
+
+    def test_projected_contradictions_replay_in_original_basis(self):
+        for n, ds in [(24, [3, 5, 7, 9]), (25, [2, 3, 4, 6, 10]), (18, [1, 2, 3, 5, 7])]:
+            f = pairs(n, ds)["final"]
+            self.assertEqual(f["result"], "INFEASIBLE")
+            t = f["trace"]
+            self.assertGreater(t["free_coefficients"], t["projection"]["dimension"])
+            self.assertEqual(len(t["inequalities"][0]), t["free_coefficients"] + 1)
+            self.assertTrue(check_conflict(t["inequalities"], t["contradiction"]))
+            self.assertFalse(check_conflict(t["inequalities"], t["contradiction"][:-1]))
+
+    def test_projected_reconstruction(self):
+        for n, ds in [(39, [1, 3, 5, 7, 9, 15]), (20, [1, 2, 3, 5, 9])]:
+            f = pairs(n, ds, slots=1)["final"]
+            self.assertEqual(f["result"], "EXISTS")
+            p = f["trace"]["projection"]
+            self.assertTrue(all(score < 0 for _, score in p["added"]))
+            self.assertEqual(len(set(i for i, _ in p["added"])), len(p["added"]))
+            self.assertEqual(p["columns"], p["columns"][::-1])
+            self.assertGreater(p["pairs_processed"], 0)
+            for d in ds:
+                edges = f["lower_endpoints"][str(d)]
+                for i in range(1, n + 1):
+                    self.assertEqual(
+                        f["witness"].get(str(i), 0), edges.get(str(i), 0) + edges.get(str(i - d), 0)
+                    )
+            self.assertEqual(f["witness"], pairs(n, ds[::-1])["final"]["witness"])
+
+    def test_breaking_symmetry_is_out_of_scope(self):
+        p = dict(domain="pairs", max_value=20, offsets=[1, 2, 3, 5, 9])
+        for unsupported in (dict(distinct=True), dict(cardinality=13), dict(fixed_multiplicity=1)):
+            with self.assertRaises(ValueError):
+                run(dict(p, **unsupported))
+        # Supplied asymmetric candidates are checked directly, without reflection.
+        a = run(dict(domain="pairs", max_value=8, offsets=[1], candidate=[1, 2, 3, 4, 7, 8]))
+        self.assertEqual(a["final"]["witness"], {str(i): 1 for i in [1, 2, 3, 4, 7, 8]})
+
+    def test_bad_projection_cannot_certify(self):
+        with patch("gauntlet_host.crucible_pairs.project", return_value=(None, [], [[0, -1, 1]])):
+            with self.assertRaises(ArithmeticError):
+                pairs(24, [3, 5, 7, 9])
 
     def test_small_witness_oracle(self):
         # Independent matching enumerator, including duplicates. A finite negative
