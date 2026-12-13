@@ -218,6 +218,36 @@ class Tests(unittest.TestCase):
         for q in (["00001"], ["07000"]):
             self.assertIsNone(run(dict(p, query=q), slots=2)["final"]["submission"])
 
+    def test_layers(self):
+        p = dict(
+            domain="grid",
+            examples=[dict(x=["10002"], y=["01020"]), dict(x=["110002"], y=["011020"])],
+            query=["100002"],
+        )
+        r = run(p, slots=2)
+        self.assertEqual(r["final"]["submission"], ["010020"])
+        self.assertEqual(r["history"][1]["observation"]["errors"], [0, 0])
+        self.assertFalse(r["final"]["verified"])
+        for q, reason in [
+            ("10200", "NONINJECTIVE"),
+            ("20001", "OUT_OF_BOUNDS"),
+            ("30000", "UNSEEN_LAYER"),
+        ]:
+            f = run(dict(p, query=[q]), slots=2)["final"]
+            self.assertIsNone(f["submission"])
+            self.assertEqual(f["unresolved"][0]["witness"]["kind"], reason)
+        q = run(dict(p, query=["10200"], incumbent=["12345"]), slots=2)["final"]
+        self.assertEqual(q["submission"], ["12345"])
+        self.assertEqual(q["unresolved"][0]["witness"]["sources"], [[0, 0], [2, 0]])
+
+    def test_layers_require_all_demonstrations(self):
+        p = dict(
+            domain="grid",
+            examples=[dict(x=["10002"], y=["01020"]), dict(x=["10002"], y=["00120"])],
+            query=["10002"],
+        )
+        self.assertFalse(any(r["selected"].startswith("layers:") for r in run(p)["history"]))
+
     def test_conflict(self):
         p = load("grid")
         p["examples"][1]["y"] = ["00340"]
