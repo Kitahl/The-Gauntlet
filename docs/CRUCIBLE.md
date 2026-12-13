@@ -36,4 +36,6 @@ When any training pair changes dimensions, Crucible uses the existing experiment
 
 The offline ARC scorer now stores an ordered list of receipts per puzzle in frozen.json. It checks every test input, counts missing answers as misses and reports shape mismatches separately. Coordinate edit counts are defined only on a common canvas.
 
+For same-size tasks the existing path, rays, radial, connected and repair checks can use remaining slots after the original rules leave a mismatch without a prediction. These fallback rules can disagree with each other. All rules share a single budget. A single surviving guess can still be wrong.
+
 Use --trace to inspect the exact candidates, observations and selected actions. In compact mode the Crucible receipt includes a digest of the full receipt and another of the history. These fingerprints detect changes relative to a trusted copy. They do not authenticate authorship. Store the full receipt for replay. Existing merged feedback and game handling remain available without --crucible.

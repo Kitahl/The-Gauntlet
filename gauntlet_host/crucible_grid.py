@@ -117,13 +117,22 @@ def check_layers(rule, examples, query):
 
 
 class Composition(Synthesis):
-    def __init__(self, p):
+    def __init__(self, p, programs):
         super().__init__(p["examples"], p["query"], p.get("incumbent"))
         self.route = None
+        self.programs = programs
+
+    structural = ("path", "rays", "radial", "connected", "repair")
 
     def generate(self, history, adaptive):
         base = super().generate(history, True)
         if history and history[0]["observation"]["conflicts"]:
+            tried = {r["selected"] for r in history}
+            if not any(
+                r["observation"].get("prediction") and r["selected"] not in self.structural
+                for r in history
+            ):
+                base.extend(rule for rule in self.structural if rule not in tried)
             if len(history) == 1:
                 self.route = propose(self.examples) or layer_program(self.examples)
             if self.route and not any(r["selected"] == self.route for r in history):
@@ -131,6 +140,8 @@ class Composition(Synthesis):
         return base
 
     def check(self, rule, remaining):
+        if rule in self.structural:
+            return self.programs.check(rule, remaining)
         if rule.startswith("layers:"):
             return check_layers(rule, self.examples, self.query)
         if "|" not in rule:
@@ -272,4 +283,4 @@ class Resize(Programs):
 
 def grid_adapter(packet):
     resize = Resize(packet["examples"], packet["query"], packet.get("incumbent"))
-    return resize if resize.resize else Composition(packet)
+    return resize if resize.resize else Composition(packet, resize)

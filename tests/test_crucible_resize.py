@@ -28,6 +28,20 @@ def control():
 
 
 class Resize(unittest.TestCase):
+    def test_existing_structural_fallback(self):
+        p = dict(domain="grid", examples=[dict(x=["12000"], y=["98765"])], query=["12000"])
+        row = solve(p, crucible=True, slots=24)
+        tried = [r["selected"] for r in row["history"]]
+        for rule in ("path", "rays", "radial", "connected", "repair"):
+            self.assertEqual(tried.count(rule), 1)
+        self.assertEqual(row["attempts"], len(tried))
+        self.assertLessEqual(len(tried), 24)
+        for y in ("12000", "33333"):
+            p["examples"][0]["y"] = [y]
+            solved = solve(p, crucible=True, slots=24)
+            self.assertEqual(solved["final"]["submission"], [y])
+            self.assertFalse(any(r["selected"] in tried[-5:] for r in solved["history"]))
+
     def test_real_entry(self):
         with tempfile.TemporaryDirectory() as temp:
             f = Path(temp) / "trim.json"
