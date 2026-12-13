@@ -1,0 +1,1 @@
+{"domain":"transition","writer":"feedback","states":[[0],[1],[2],[1],[0]],"actions":[1,1,-1,-1],"moves":[-1,1],"goal":[3],"depth":4}
