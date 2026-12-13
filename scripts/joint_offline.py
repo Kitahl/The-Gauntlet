@@ -8,9 +8,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from gauntlet_host.joint import run
-from gauntlet_host.joint_game import Game
-from gauntlet_host.joint_grid import Grid
+from gauntlet_host.merged import solve
 from gauntlet_host.specialist import digest
 
 
@@ -58,7 +56,13 @@ def main(a, out):
             frames.append(frame(game.step(GameAction.ACTION6, data={"x": x, "y": y})))
             return frames[-1]
 
-        result = run(Game(frames[0], moves, click), adaptive=adaptive, slots=12, seconds=60)
+        result = solve(
+            dict(domain="game", frame=frames[0], moves=moves),
+            step=click,
+            adaptive=adaptive,
+            slots=12,
+            seconds=60,
+        )
         return result, frames
 
     games = {}
@@ -90,10 +94,19 @@ def main(a, out):
     for k in cfg["ids"]:
         demos = [dict(x=grid(r["input"]), y=grid(r["output"])) for r in task(k)["train"]]
         query = grid(task(k)["test"][0]["input"])
+        packet = dict(domain="grid", examples=demos, query=query)
         rows[k] = {
-            arm: run(Grid(demos, query), adaptive=arm == "adaptive", slots=7, seconds=60)
-            for arm in ("fixed", "adaptive")
+            arm: solve(
+                packet, adaptive=arm != "fixed", symmetry=arm == "reflection", slots=24, seconds=60
+            )
+            for arm in ("fixed", "adaptive", "reflection")
         }
+        # Preservation controls. Never supply the frozen draft to candidate generation.
+        for effort in ("low", "high"):
+            draft = read("sealed-" + effort + ".json")["answers"][k][0]
+            rows[k]["draft_" + effort] = solve(dict(packet, incumbent=draft), slots=24, seconds=60)
+            if rows[k]["draft_" + effort]["final"]["submission"] != draft:
+                raise ValueError("submission changed")
     save("frozen.json", rows)
     score(rows, task, read, save, grid)
 

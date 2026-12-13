@@ -5,7 +5,7 @@ from collections import Counter
 from .specialist import digest
 
 
-def transform(grid, rule):
+def transform(grid, rule, *, direction="forward"):
     h, w = len(grid), len(grid[0])
     out = [list(row) for row in grid]
     if rule == "identity":
@@ -47,6 +47,16 @@ def transform(grid, rule):
                     if vertical
                     else [(grid[ys[0]][i], grid[ys[1]][i]) for i in xs]
                 )
+                if direction == "support":
+                    counts = Counter(c for line in grid for c in line)
+                    counts.subtract(c for pair in pairs for c in pair)
+                    reverse = sum(counts[b] - counts[a] for a, b in pairs) > 0
+                elif direction == "edge":
+                    reverse = xs[0] > w - 1 - xs[-1] if vertical else ys[0] > h - 1 - ys[-1]
+                else:
+                    reverse = direction == "reverse"
+                if reverse:
+                    pairs = [(b, a) for a, b in pairs]
                 if len(pairs) >= 2 and len(dict(pairs)) == len(pairs):
                     legend.update(pairs)
         seen = set()
