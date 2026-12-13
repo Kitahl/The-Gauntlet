@@ -125,7 +125,12 @@ def replay(examples, query, rule):
     errors = []
     failures = []
     for n, e in enumerate(examples):
-        g = render(e["x"], rule)
+        try:
+            g = render(e["x"], rule)
+        except Inapplicable:
+            errors.append(sum(map(len, e["y"])))
+            failures.append(dict(example=n, expected=dims(e["y"]), observed=None, reason="INAPPLICABLE"))
+            continue
         y = e["y"]
         errors.append(residual(g, y))
         if errors[-1]:
@@ -188,10 +193,9 @@ class Evolution(Constructor):
 
     def generate(self, history, adaptive):
         if self.bank is None:
-            if len(history) < 20 or any(r["observation"].get("prediction") for r in history):
-                original = super().generate(history, adaptive)
-                if original or any(r["observation"].get("prediction") for r in history):
-                    return original
+            original = super().generate(history, adaptive)
+            if original or any(r["observation"].get("prediction") for r in history):
+                return original
             self.bank = discover(self.base.examples)
         tried = {r["selected"] for r in history if r["selected"].startswith("evo:")}
         return (

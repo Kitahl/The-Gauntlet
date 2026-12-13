@@ -40,7 +40,13 @@ class EvolutionTest(unittest.TestCase):
         )
         self.assertIsNone(b["history"][-1]["observation"]["parent"])
         self.assertTrue(c["history"][-1]["observation"]["parent"])
-        self.assertTrue(c["history"][20]["observation"]["failures"])
+        self.assertTrue(c["history"][-1]["observation"]["failures"])
+
+    def test_multicolor_fill_declines(self):
+        g = ["120", "000"]
+        v = replay([dict(x=g,y=g)],g,"evo:mixed4:large:fill:same")
+        self.assertIsNone(v["prediction"])
+        self.assertEqual(v["failures"][0]["reason"], "INAPPLICABLE")
 
     def test_counterexample(self):
         rules = ["evo:mono4:large:crop:same", "evo:mono4:left:crop:same"]
