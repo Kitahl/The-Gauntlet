@@ -11,6 +11,7 @@ def command(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--consistent", action="store_true")
+    parser.add_argument("--construct-actions", action="store_true")
     parser.add_argument("--proposal", type=Path)
     parser.add_argument("--task-id", default="offline")
     args = parser.parse_args(argv)
@@ -23,6 +24,33 @@ def command(argv):
 
     try:
         packet = json.loads(args.input.read_text(encoding="utf8"), object_pairs_hook=unique)
+        if args.construct_actions:
+            from .actions import propose
+
+            if args.consistent or args.proposal or set(packet) != {"action_search"}:
+                raise ValueError
+            result = propose(packet["action_search"])
+            print(
+                json.dumps(
+                    dict(
+                        authority="ADVISORY_ONLY",
+                        can_execute=False,
+                        can_clear_soul=False,
+                        can_release=False,
+                        advice=result,
+                        evidence=evidence(
+                            digest(packet["action_search"]["frame"]),
+                            digest(packet),
+                            "point-search",
+                            "PROPOSED" if result["choice"] else "UNKNOWN",
+                            result,
+                            started,
+                            1,
+                        ),
+                    )
+                )
+            )
+            return 0
         if args.consistent and "contrast_plan" not in packet:
             raise ValueError
         proposed = (

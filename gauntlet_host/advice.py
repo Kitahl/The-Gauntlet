@@ -20,6 +20,7 @@ def options(parser):
     parser.add_argument("--advice-log", type=Path, help="New file for full local evidence")
     parser.add_argument("--specialist-lean", type=Path)
     for name in (
+        "construct-actions",
         "selective",
         "compact-advice",
         "consistent-answer",
@@ -115,9 +116,11 @@ def attach(prompt, log, compact):
 
 
 def prepare(args, task, prompt):
+    search = getattr(args, "construct_actions", False)
     if not args.specialist_input:
         if any(
             (
+                search,
                 args.advice_log,
                 args.selective,
                 args.compact_advice,
@@ -132,6 +135,8 @@ def prepare(args, task, prompt):
     if not args.advice_log or args.advice_log.exists():
         raise ValueError("need fresh evidence path")
     packet = read(args.specialist_input)
+    if search != (set(packet) == {"action_search"}):
+        raise ValueError
     diag = "contrast_plan" in packet
     proof = set(packet) == {"statement", "lemmas"}
     order = set(packet) == {"ordering"}
@@ -146,7 +151,10 @@ def prepare(args, task, prompt):
     ]
     skip = None
     tool = "diagnose" if diag else "prove" if proof else None
-    if order:
+    if search:
+        tool = "action_search"
+        argv = ["diagnose", "--construct-actions"]
+    elif order:
         tool = "order"
         argv = ["foundry", "order"]
     elif diag:
@@ -178,13 +186,15 @@ def prepare(args, task, prompt):
         context_hash=digest([task, args.kind, prompt, args.claim]),
         input_digest=digest(packet),
         goal_hash=digest(packet.get("statement", packet.get("contrast_plan", packet))),
-        unit="probe_units" if diag else "search_nodes" if order else "fallback_steps",
+        unit="probe_units" if diag or search else "search_nodes" if order else "fallback_steps",
         policy="selective" if args.selective else "fixed",
         tool=tool,
         flags=flags,
         toolchain=sys.implementation.cache_tag,
         remaining_budget=packet["contrast_plan"]["remaining_budget"]
         if diag
+        else packet["action_search"]["remaining_budget"]
+        if search
         else LIMIT
         if order
         else (32 if flags else 0),
@@ -214,7 +224,16 @@ def prepare(args, task, prompt):
         advice = doc["advice"]
         ev = doc["evidence"]
         view.update(state=ev["state"], source=ev["evidence_ref"])
-        if diag:
+        if search:
+            ctx.update(implementation=advice["implementation"])
+            view.update(
+                action=advice["choice"],
+                reason=advice["status"],
+                feedback=dict(
+                    need_distinction=advice.get("need_distinction"), tied=advice.get("tied")
+                ),
+            )
+        elif diag:
             bound = doc["decision"]
             if (
                 bound["task_id"] != task
