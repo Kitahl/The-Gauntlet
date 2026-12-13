@@ -251,6 +251,8 @@ def prepare(args, task, prompt):
                 and advice["status"] == "UNIQUE_ANSWER"
             ):
                 bound = dict(answer=advice["answer"], orders=advice["orders"])
+                if advice.get("option"):
+                    bound.update(option=advice["option"])
             view.update(action=bound, reason=advice["status"])
         else:
             ctx.update(implementation=advice["source_revision"], toolchain=str(lean))

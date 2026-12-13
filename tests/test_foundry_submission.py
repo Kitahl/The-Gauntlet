@@ -35,6 +35,43 @@ class FiniteTests(unittest.TestCase):
                 self.assertEqual(out["answer"], next(iter(values)) if len(values) == 1 else None)
                 self.assertEqual({w["value"] for w in out["witnesses"]}, values)
 
+    def test_complete_controlled_questions(self):
+        def run(header, facts, options):
+            text = (
+                header
+                + ". "
+                + ". ".join(facts)
+                + ".\nOptions:\n"
+                + "\n".join(f"({chr(65 + i)}) {x}" for i, x in enumerate(options))
+            )
+            return solve(dict(ordering=dict(question=text)))
+
+        title = "There are three runners: Jo, Bo, and Li"
+        clues = ["Li finished above Jo", "Bo finished last"]
+        choices = [x + " finished second" for x in ["Bo", "Li", "Jo"]]
+        self.assertEqual(run(title, clues, choices)["option"], "C")
+        for bad in [
+            clues + ["Rain"],
+            ["The Jo is the oldest"],
+            ["Li finished above Jo only sometimes"],
+        ]:
+            with self.assertRaises(ValueError):
+                run(title, bad, choices)
+        for bad in [
+            choices[:-1],
+            choices[:2] + ["Bo finished second"],
+            choices[:2] + ["Jo finished last"],
+        ]:
+            with self.assertRaises(ValueError):
+                run(title, clues, bad)
+        for relation, query in [("older than", "oldest"), ("to the left of", "leftmost")]:
+            r = run(
+                "There are three signs: a red flag, a cube, and a disc",
+                [f"The disc is {relation} the cube", f"The cube is {relation} the red flag"],
+                [f"The {x} is the {query}" for x in ["cube", "disc", "red flag"]],
+            )
+            self.assertEqual(r["option"], "B")
+
     def test_no_guess(self):
         self.assertEqual(solve(packet())["status"], "AMBIGUOUS")
         self.assertEqual(solve(packet(["before", "a", "a"]))["status"], "UNSAT")

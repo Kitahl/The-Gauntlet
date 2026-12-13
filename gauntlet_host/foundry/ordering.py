@@ -35,10 +35,106 @@ def parse(fact, items):
     return matches[0]
 
 
+COUNTS = "zero one two three four five six seven eight".split()
+
+
+def _clause(fact, items):
+    """Keep different order conventions separate throughout one problem."""
+    for a in items:
+        if fact.startswith(f"{a} finished "):
+            tail = fact[len(a) + 10 :]
+            for b in items:
+                if tail == f"above {b}":
+                    return "rank", ["before", a, b]
+                if tail == f"below {b}":
+                    return "rank", ["before", b, a]
+            for i, word in enumerate(ORDINAL[: len(items)], 1):
+                if tail == word:
+                    return "rank", ["at", a, i]
+                if tail == f"{word}-to-last" or (i == 1 and tail == "last"):
+                    return "rank", ["at", a, len(items) + 1 - i]
+        prefix = f"The {a} is "
+        if fact.startswith(prefix):
+            tail = fact[len(prefix) :]
+            for b in items:
+                if tail == f"older than the {b}":
+                    return "age", ["before", a, b]
+                if tail == f"newer than the {b}":
+                    return "age", ["before", b, a]
+            for i, word in enumerate(ORDINAL[: len(items)], 1):
+                for edge, k in [("oldest", i), ("newest", len(items) + 1 - i)]:
+                    if tail == f"the {word}-{edge}" or (i == 1 and tail == f"the {edge}"):
+                        return "age", ["at", a, k]
+    return "space", parse(fact, items)
+
+
+def read_question(text):
+    if not isinstance(text, str) or len(text) > 8192:
+        raise ValueError
+    body, delimiter, choices = text.strip().replace("\r\n", "\n").partition("\nOptions:\n")
+    if not delimiter or not body.endswith("."):
+        raise ValueError
+    heading, *facts = body[:-1].split(". ")
+    expected = None
+    if heading.startswith("The following paragraphs"):
+        expected = re.fullmatch(
+            r"The following paragraphs each describe a set of (\w+) objects arranged in a fixed order",
+            heading,
+        )
+        if (
+            not expected
+            or len(facts) < 2
+            or facts[0] != "The statements are logically consistent within each paragraph"
+        ):
+            raise ValueError
+        heading, *facts = facts[1:]
+    inventory = re.fullmatch(
+        r"(?:(?:On|In|At) (?:a|an|the) [a-z]+(?: [a-z]+){0,3}, there|There) (?:are|were) (\w+) [a-z]+: (.+)",
+        heading,
+    )
+    if not inventory or (expected and expected[1] != inventory[1]) or not 1 <= len(facts) <= 64:
+        raise ValueError
+    raw = inventory[2].replace(", and ", ", ").split(", ")
+    items = [re.sub(r"^an? ", "", v) for v in raw]
+    if (
+        not 2 <= len(items) <= 8
+        or inventory[1] != COUNTS[len(items)]
+        or len(set(items)) != len(items)
+        or any(
+            not NAME.fullmatch(x) or len(x) > 48 or set(x.split()) & {"and", "is", "finished"}
+            for x in items
+        )
+    ):
+        raise ValueError
+    lines = choices.splitlines()
+    if len(lines) != len(items):
+        raise ValueError
+    parsed = [_clause(x, items) for x in facts]
+    labels = {}
+    slots = set()
+    axes = {axis for axis, _ in parsed}
+    for i, line in enumerate(lines):
+        label = chr(65 + i)
+        if not line.startswith(f"({label}) "):
+            raise ValueError
+        axis, row = _clause(line[4:].removesuffix("."), items)
+        axes.add(axis)
+        if row[0] != "at":
+            raise ValueError
+        labels[row[1]] = label
+        slots.add(row[2])
+    if len(axes) != 1 or len(slots) != 1 or set(labels) != set(items):
+        raise ValueError
+    return dict(items=items, constraints=[r for _, r in parsed], query={"at": slots.pop()}), labels
+
+
 def solve(packet, *, limit=LIMIT):
     if set(packet) != {"ordering"} or not isinstance(packet["ordering"], dict):
         raise ValueError
     spec = packet["ordering"]
+    labels = {}
+    if set(spec) == {"question"}:
+        spec, labels = read_question(spec["question"])
     if set(spec) != {"items", "constraints", "query"}:
         raise ValueError
     items, clauses, query = spec["items"], spec["constraints"], spec["query"]
@@ -131,6 +227,8 @@ def solve(packet, *, limit=LIMIT):
     return dict(
         status=status,
         answer=next(iter(support)) if status == "UNIQUE_ANSWER" else None,
+        option=labels.get(next(iter(support))) if status == "UNIQUE_ANSWER" else None,
+        query=query,
         orders=count if complete else None,
         nodes=nodes,
         complete=complete,
