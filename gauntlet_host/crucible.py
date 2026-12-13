@@ -112,9 +112,46 @@ def horn(statement):
     )
 
 
+def shared_input_tactic(statement):
+    """One closed native tactic for a consumer of a shared-input conjunction."""
+    bound = []
+    term = statement
+    while isinstance(term, list) and len(term) == 4 and term[0] == "∀" and term[2] == "Prop":
+        if term[1] in bound:
+            return None
+        bound.append(term[1])
+        term = term[3]
+    inputs = []
+    while isinstance(term, list) and len(term) == 3 and term[0] == "→":
+        inputs.append(term[1])
+        term = term[2]
+    if term not in bound or len(inputs) + len(bound) > 48:
+        return None
+    consumers = []
+    for i, item in enumerate(inputs):
+        match item:
+            case ["→", ["→", source, ["∧", left, right]], result] if result == term:
+                if all(x in bound for x in (source, left, right)) and all(
+                    ["→", source, x] in inputs for x in (left, right)
+                ):
+                    consumers.append(i)
+    if len(consumers) != 1:
+        return None
+    names = [f"premise{i}" for i in range(len(inputs))]
+    return "\n  ".join(
+        [
+            "intro " + " ".join(bound + names),
+            "apply " + names[consumers[0]],
+            "intro shared",
+            "constructor <;> solve_by_elim",
+        ]
+    )
+
+
 class Blueprint(Lean):
     def __init__(self, statement, compiler):
         super().__init__(statement, compiler)
+        self.replay = "#print axioms originalGoal\n" + self.replay
         self.plan = None
         self.statement = statement
 
@@ -122,6 +159,10 @@ class Blueprint(Lean):
         base = super().generate(history, False)
         if history and self.plan is None:
             self.plan = horn(self.statement)
+            if self.plan is None:
+                tactic = shared_input_tactic(self.statement)
+                if tactic:
+                    self.plan = dict(method="native_shared_input", tactic=tactic)
         if (
             self.plan
             and self.plan["tactic"]
