@@ -106,6 +106,14 @@ class Writer:
         self.deadline = monotonic() + seconds
         self.mode = p["writer"]
         self.relations = None
+        self.views = {}
+        self.discovery = self.mode == "discover"
+        if self.discovery:
+            require(self.grid and not p.get("programs") and proposer is None)
+            from .crucible_views import propose
+
+            self.views = {"view:" + digest(rule): rule for rule in propose(self.examples)}
+            self.mode = "concept"
         if self.mode == "concept":
             require(self.grid, "concept mode requires a grid")
             from .crucible_concepts import synthesize
@@ -182,7 +190,26 @@ class Writer:
                     self.pending.append(key)
                     return [key]
             return []
-        native_rows = [r for r in history if r["selected"] not in self.pool]
+        if self.discovery:
+            if self.relations is not None:
+                for source, why in self.relations:
+                    self.add(source, why)
+                    if self.pending:
+                        return self.pending[:1]
+                self.relations = None
+            used = {r["selected"] for r in history}
+            for key in self.views:
+                if key not in used:
+                    return [key]
+            if any(
+                r["observation"].get("prediction")
+                and (r["selected"] in self.views or r["selected"] in self.pool)
+                for r in history
+            ):
+                return []
+        native_rows = [
+            r for r in history if r["selected"] not in self.pool and r["selected"] not in self.views
+        ]
         if self.native:
             batch = self.native.generate(native_rows, adaptive)
             if (
@@ -220,15 +247,24 @@ class Writer:
         return batch
 
     def select(self, candidates, history):
-        if candidates[0] in self.pool or self.timed_out:
+        if candidates[0] in self.views or candidates[0] in self.pool or self.timed_out:
             return candidates[0]
         return self.native.select(
-            candidates, [r for r in history if r["selected"] not in self.pool]
+            candidates,
+            [
+                r
+                for r in history
+                if r["selected"] not in self.pool and r["selected"] not in self.views
+            ],
         )
 
     def check(self, rule, remaining):
         if self.timed_out:
             raise TimeoutError
+        if rule in self.views:
+            from .crucible_views import replay
+
+            return replay(self.examples, self.query, self.views[rule])
         if rule not in self.pool:
             return self.native.check(rule, remaining)
         require(self.pending.pop(0) == rule)
@@ -308,7 +344,7 @@ class Writer:
         ]
         final["writer"] = dict(
             scope="DEMOS_ONLY",
-            mode=self.mode,
+            mode="discover" if self.discovery else self.mode,
             programs=artifacts,
             pending=list(self.pending),
             requests=self.requests,
@@ -316,4 +352,8 @@ class Writer:
             revisions=self.revisions,
             steps=sum(r["observation"].get("steps", 0) for r in history),
         )
+        if self.discovery:
+            final["writer"]["views"] = [
+                self.views[r["selected"]] for r in history if r["selected"] in self.views
+            ]
         return final
