@@ -55,7 +55,9 @@ class FeedbackGame(Game):
             self.frame = before
             return dict(
                 state="UNKNOWN",
-                reason="TIMEOUT" if isinstance(exc, TimeoutError) else "INVALID_OBSERVATION",
+                reason="TIMEOUT"
+                if isinstance(exc, TimeoutError)
+                else "INVALID_OBSERVATION",
                 actions=1,
             )
         new = self.frame["grid"]
@@ -71,7 +73,9 @@ class FeedbackGame(Game):
     def finish(self, history, status):
         actions = sum(r["observation"].get("actions", 1) for r in history)
         confirmed = [
-            r["observation"]["levels"] for r in history if r["observation"]["state"] == "OBSERVED"
+            r["observation"]["levels"]
+            for r in history
+            if r["observation"]["state"] == "OBSERVED"
         ]
         return dict(
             levels=confirmed[-1] - self.initial if confirmed else 0,
@@ -96,11 +100,17 @@ def solve(
     proposer=None,
     replay_record=None,
 ):
-    if not isinstance(packet, dict) or type(symmetry) is not bool or type(crucible) is not bool:
+    if (
+        not isinstance(packet, dict)
+        or type(symmetry) is not bool
+        or type(crucible) is not bool
+    ):
         raise ValueError("invalid packet")
     domain = packet.get("domain")
     if proposer and not (
-        crucible and domain in ("grid", "induction") and packet.get("writer") == "external"
+        crucible
+        and domain in ("grid", "induction")
+        and packet.get("writer") in ("external", "integrated")
     ):
         raise ValueError("exchange requires an external writer")
     fields = set(packet)
@@ -110,15 +120,26 @@ def solve(
         if "writer" in packet:
             from .crucible_writer import Writer
 
-            clean = {k: v for k, v in packet.items() if k not in ("writer", "programs")}
+            if "library" in packet and packet["writer"] != "integrated":
+                raise ValueError("unexpected library")
+            clean = {
+                k: v
+                for k, v in packet.items()
+                if k not in ("writer", "programs", "library")
+            }
             if domain == "transition" and not symmetry:
                 from .crucible_transition import Transition
 
                 adapter = Transition(packet, seconds)
             elif domain == "grid":
-                if clean.get("synthesize") is not True or clean.get("evolve") != "guided":
+                if (
+                    clean.get("synthesize") is not True
+                    or clean.get("evolve") != "guided"
+                ):
                     raise ValueError("writer requires guided grid synthesis")
-                adapter = Writer(packet, seconds, build(clean, lean, symmetry), proposer)
+                adapter = Writer(
+                    packet, seconds, build(clean, lean, symmetry), proposer
+                )
             elif (
                 domain == "induction"
                 and set(clean) == {"domain", "examples", "query"}
@@ -131,9 +152,14 @@ def solve(
             adapter = build(packet, lean, symmetry)
     elif domain == "grid" and fields - {"incumbent"} == {"domain", "examples", "query"}:
         adapter = Synthesis(
-            packet["examples"], packet["query"], packet.get("incumbent"), symmetry=symmetry
+            packet["examples"],
+            packet["query"],
+            packet.get("incumbent"),
+            symmetry=symmetry,
         )
-    elif domain == "lean" and fields == {"domain", "statement"} and lean and not symmetry:
+    elif (
+        domain == "lean" and fields == {"domain", "statement"} and lean and not symmetry
+    ):
         adapter = Lean(packet["statement"], lean)
     elif domain == "game" and fields == {"domain", "frame", "moves"} and not symmetry:
         adapter = FeedbackGame(packet["frame"], packet["moves"], step)
@@ -145,7 +171,8 @@ def solve(
         if (
             domain != "lean"
             or not crucible
-            or digest(handoff(packet, replay_record, lean)) != digest(replay_record["lean_advice"])
+            or digest(handoff(packet, replay_record, lean))
+            != digest(replay_record["lean_advice"])
         ):
             raise ValueError("invalid replay request")
         # Reconstruct the permitted tactic locally. Never execute a saved source string.
@@ -194,7 +221,9 @@ def command(argv):
     try:
         if args.input.stat().st_size > 131072:
             raise ValueError("oversized input")
-        packet = json.loads(args.input.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+        packet = json.loads(
+            args.input.read_text(encoding="utf-8-sig"), object_pairs_hook=unique
+        )
         if args.lean and (not args.lean.is_absolute() or not args.lean.is_file()):
             raise ValueError("need absolute path to trusted Lean")
         from .crucible_exchange import compact, exchange, reopen
@@ -205,10 +234,20 @@ def command(argv):
         if args.reopen:
             prior = reopen(args.reopen, packet, args.lean)
             if packet["domain"] != "lean":
-                if packet.get("writer") != "external" or "programs" in packet:
-                    raise ValueError("reopen requires external mode and no inline programs")
-                packet["programs"] = prior["final"]["writer"]["programs"]
-                if not packet["programs"]:
+                if (
+                    packet.get("writer") not in ("integrated", "external")
+                    or "programs" in packet
+                    or "library" in packet
+                ):
+                    raise ValueError(
+                        "reopen requires external or integrated mode without inline programs"
+                    )
+                reuse = prior["final"]["writer"]["programs"]
+                if packet["writer"] == "integrated":
+                    packet["library"] = reuse[:4]
+                else:
+                    packet["programs"] = reuse
+                if not reuse:
                     raise ValueError("no reusable program")
         row = solve(
             packet,
@@ -232,7 +271,14 @@ def command(argv):
         if args.save:
             with args.save.open("x", encoding="utf-8") as f:
                 json.dump(row, f)
-    except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError) as exc:
+    except (
+        OSError,
+        ValueError,
+        RecursionError,
+        TypeError,
+        KeyError,
+        AttributeError,
+    ) as exc:
         parser.error(str(exc) or "invalid input")
     if not args.trace:
         if args.crucible:

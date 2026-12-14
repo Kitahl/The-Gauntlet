@@ -111,7 +111,7 @@ def footprint(examples, source, dest):
         yield src + "\n    return a", dict(kind="changed_set", offsets=shape, occurrences=count)
 
 
-def pixel_tree(examples, deadline):
+def pixel_tree(examples, deadline, *, alternate_boundaries=False):
     """Synthesize a bounded conditional from cell tests and output actions."""
     rows = []
     for e in examples:
@@ -130,6 +130,9 @@ def pixel_tree(examples, deadline):
         ]
         expr = f"i{y:+d}>=0 and i{y:+d}<h and j{x:+d}>=0 and j{x:+d}<w and x[i{y:+d}][j{x:+d}]"
         features.append((expr, vals))
+        if alternate_boundaries and (y or x):
+            wrapped = [g[(i+y)%h][(j+x)%w] for g,i,j,h,w,_ in rows]
+            features.append((f"x[(i{y:+d})%h][(j{x:+d})%w]", wrapped))
     for test, vals in [
         ("i", [i for g, i, j, h, w, t in rows]),
         ("j", [j for g, i, j, h, w, t in rows]),

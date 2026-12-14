@@ -26,7 +26,9 @@ def encode(x, grid):
 def decode(x, grid):
     if not grid:
         return values(x)
-    require(type(x) is list and 1 <= len(x) <= 30 and type(x[0]) is list, "expected matrix")
+    require(
+        type(x) is list and 1 <= len(x) <= 30 and type(x[0]) is list, "expected matrix"
+    )
     require(
         all(
             type(r) is list
@@ -39,7 +41,7 @@ def decode(x, grid):
     return ["".join(map(str, r)) for r in x]
 
 
-def evaluate(source, examples, query, grid, deadline):
+def evaluate(source, examples, query, grid, deadline, *, detailed=False, capture=False):
     record = dict(
         state="OBSERVED",
         errors=[],
@@ -60,12 +62,28 @@ def evaluate(source, examples, query, grid, deadline):
 
         for i, e in enumerate(examples):
             out = execute(e["x"])
+            if capture:
+                record.setdefault("intermediate", []).append(out)
             expected = e["y"]
             if grid:
                 err = residual(out, expected)
+                if detailed and err:
+                    mismatch = dict(example=i)
+                    if dims(out) != dims(expected):
+                        mismatch.update(actual=out, expected=expected)
+                    else:
+                        mismatch["cells"] = [
+                            [y, x, c, d]
+                            for y, (a, b) in enumerate(zip(out, expected))
+                            for x, (c, d) in enumerate(zip(a, b))
+                            if c != d
+                        ]
+                    record.setdefault("exact", []).append(mismatch)
                 if err:
                     if dims(out) != dims(expected):
-                        record.setdefault("dimension_failure", [i, dims(out), dims(expected)])
+                        record.setdefault(
+                            "dimension_failure", [i, dims(out), dims(expected)]
+                        )
                     else:
                         for y, (a, b) in enumerate(zip(out, expected)):
                             for x, (u, v) in enumerate(zip(a, b)):
@@ -78,20 +96,32 @@ def evaluate(source, examples, query, grid, deadline):
             record["errors"].append(err)
         if not any(record["errors"]):
             record["prediction"] = execute(query)
-    except (ValueError, TypeError, SyntaxError, RecursionError, ArithmeticError, KeyError) as exc:
+    except (
+        ValueError,
+        TypeError,
+        SyntaxError,
+        RecursionError,
+        ArithmeticError,
+        KeyError,
+    ) as exc:
         record["failure"] = type(exc).__name__ + ": " + str(exc)[:180]
         record["failed_at"] = len(record["errors"])
     return record
 
 
 def artifact(source):
-    return dict(schema="crucible.source.v1", source=source, source_digest=digest(source))
+    return dict(
+        schema="crucible.source.v1", source=source, source_digest=digest(source)
+    )
 
 
 def validate_source(row):
     require(isinstance(row, dict) and set(row) == {"schema", "source", "source_digest"})
     src = row["source"]
-    require(type(src) is str and 0 < len(src) <= 8192 and row == artifact(src), "source mismatch")
+    require(
+        type(src) is str and 0 < len(src) <= 8192 and row == artifact(src),
+        "source mismatch",
+    )
     return src
 
 
@@ -107,12 +137,24 @@ class Writer:
         self.mode = p["writer"]
         self.relations = None
         self.views = {}
+        self.integrated = self.mode == "integrated"
+        if self.integrated:
+            require(self.grid and not getattr(native, "symmetry", False))
+            self.mode = "discover"
+            self.frames = None
+            self.edited = set()
+            self.exhausted = False
         self.discovery = self.mode == "discover"
         if self.discovery:
-            require(self.grid and not p.get("programs") and proposer is None)
+            require(
+                self.grid
+                and (self.integrated or (not p.get("programs") and proposer is None))
+            )
             from .crucible_views import propose
 
-            self.views = {"view:" + digest(rule): rule for rule in propose(self.examples)}
+            self.views = {
+                "view:" + digest(rule): rule for rule in propose(self.examples)
+            }
             self.mode = "concept"
         if self.mode == "concept":
             require(self.grid, "concept mode requires a grid")
@@ -132,7 +174,8 @@ class Writer:
             require(
                 all(
                     r.isascii()
-                    for g in [self.query] + [g for e in self.examples for g in e.values()]
+                    for g in [self.query]
+                    + [g for e in self.examples for g in e.values()]
                     for r in g
                 )
             )
@@ -146,6 +189,11 @@ class Writer:
         require(isinstance(sources, list) and len(sources) <= 12)
         for src in sources:
             self.add(validate_source(src), dict(kind="supplied"))
+        if self.integrated:
+            library = p.get("library", [])
+            require(type(library) is list and len(library) <= 4)
+            for item in library:
+                self.add(validate_source(item), dict(kind="replay_untrusted"))
         self.proposer = proposer
         self.requests = []
         require(self.pending or self.mode != "external" or proposer, "no proposals")
@@ -166,6 +214,74 @@ class Writer:
     def next_batch(self, history, adaptive):
         if self.pending:
             return self.pending[:1]
+        if self.integrated:
+            from .crucible_loop import frames, compose, contrast
+
+            if monotonic()>=self.deadline:
+                raise TimeoutError
+            if self.frames is None:
+                self.frames = frames(self.examples, self.deadline, adaptive)
+            if (
+                self.proposer
+                and not self.exhausted
+                and (
+                    not history
+                    or len(history) == 2
+                    or (len(history) >= 4 and len(self.requests) < 2)
+                )
+            ):
+                fits = [r for r in history if r["observation"].get("prediction")]
+                if not fits or contrast(history):
+                    request = dict(
+                        schema="crucible.loop.v1",
+                        examples=self.examples,
+                        query=self.query,
+                        attempts=[
+                            dict(
+                                id=r["selected"],
+                                **{
+                                    k: v
+                                    for k, v in r["observation"].items()
+                                    if k
+                                    in (
+                                        "errors",
+                                        "exact",
+                                        "failure",
+                                        "source",
+                                        "proposal",
+                                    )
+                                },
+                            )
+                            for r in history[-3:]
+                        ],
+                        disagreement=contrast(history),
+                    )
+                    self.requests.append(digest(request))
+                    src = self.proposer(
+                        deepcopy(request), max(0, self.deadline - monotonic())
+                    )
+                    if type(src) is str and 0 < len(src) <= 8192:
+                        self.add(src, dict(kind="external", request=self.requests[-1]))
+                        if self.pending:
+                            return self.pending[:1]
+                    self.exhausted = True
+
+            def edits():
+                for row in reversed(history) if adaptive else history:
+                    key = row["selected"]
+                    if key in self.edited or key not in self.pool:
+                        continue
+                    self.edited.add(key)
+                    if self.pool[key][1]["kind"] != "compose":
+                        yield from compose(self.examples, row, self.deadline)
+
+            streams = (edits(), self.frames) if adaptive else (self.frames, edits())
+            for stream in streams:
+                for src, why in stream:
+                    self.add(src, why)
+                    if self.pending:
+                        self.revisions += int(why["kind"] == "compose")
+                        return self.pending[:1]
         if self.mode == "external":
             if self.proposer:
                 last = history[-1] if history else None
@@ -186,7 +302,10 @@ class Writer:
                     ):
                         src = ""
                     key = "reply:" + str(len(self.requests))
-                    self.pool[key] = (src, dict(kind="external", request=self.requests[-1]))
+                    self.pool[key] = (
+                        src,
+                        dict(kind="external", request=self.requests[-1]),
+                    )
                     self.pending.append(key)
                     return [key]
             return []
@@ -208,7 +327,9 @@ class Writer:
             ):
                 return []
         native_rows = [
-            r for r in history if r["selected"] not in self.pool and r["selected"] not in self.views
+            r
+            for r in history
+            if r["selected"] not in self.pool and r["selected"] not in self.views
         ]
         if self.native:
             batch = self.native.generate(native_rows, adaptive)
@@ -222,7 +343,9 @@ class Writer:
                 )
             ):
                 return batch
-            if any(row["observation"].get("prediction") is not None for row in native_rows):
+            if any(
+                row["observation"].get("prediction") is not None for row in native_rows
+            ):
                 return batch
             if self.relations is not None:
                 for source, why in self.relations:
@@ -233,7 +356,9 @@ class Writer:
             batch = []
         if self.auto is None:
             if self.grid:
-                failed = next((r for r in native_rows if r["selected"] == "identity"), None)
+                failed = next(
+                    (r for r in native_rows if r["selected"] == "identity"), None
+                )
                 conflicts = failed["observation"]["conflicts"] if failed else []
                 guided = self.mode == "feedback" and bool(conflicts)
                 self.parent = "identity" if guided else None
@@ -269,7 +394,15 @@ class Writer:
             return self.native.check(rule, remaining)
         require(self.pending.pop(0) == rule)
         source, why = self.pool[rule]
-        result = evaluate(source, self.examples, self.query, self.grid, self.deadline)
+        result = evaluate(
+            source,
+            self.examples,
+            self.query,
+            self.grid,
+            self.deadline,
+            detailed=self.mode == "external" or self.integrated,
+            capture=self.integrated,
+        )
         result["proposal"] = why
         if (
             self.mode == "feedback"
@@ -283,7 +416,11 @@ class Writer:
     def revise(self, rule, source, result):
         # Learn an input-side guard for false writes. It must hold at every
         # correctly changed cell; evaluate the entire patched artifact again.
-        if self.grid and "if " in source and self.pool[rule][1]["kind"] == "changed_set":
+        if (
+            self.grid
+            and "if " in source
+            and self.pool[rule][1]["kind"] == "changed_set"
+        ):
             n, y, x, actual, want = result["conflicts"][0]
             g = self.examples[n]["x"]
             if g[y][x] != want or actual == want:
@@ -297,7 +434,9 @@ class Writer:
                     for e in self.examples
                     for i, row in enumerate(e["x"])
                     for j, c in enumerate(row)
-                    if c != e["y"][i][j] and 0 <= i + dy < len(e["x"]) and 0 <= j + dx < len(row)
+                    if c != e["y"][i][j]
+                    and 0 <= i + dy < len(e["x"])
+                    and 0 <= j + dx < len(row)
                 ):
                     continue
                 ix = f"i{dy:+d}"
@@ -305,7 +444,10 @@ class Writer:
                 guard = f"({ix}<0 or {ix}>=h or {jx}<0 or {jx}>=w or x[{ix}][{jx}]!={value})"
                 patched = source.replace("if ", "if " + guard + " and ", 1)
                 self.add(
-                    patched, dict(kind="guard_repair", parent=rule, trigger=[n, y, x], guard=guard)
+                    patched,
+                    dict(
+                        kind="guard_repair", parent=rule, trigger=[n, y, x], guard=guard
+                    ),
                 )
                 self.revisions += 1
                 return
@@ -354,6 +496,14 @@ class Writer:
         )
         if self.discovery:
             final["writer"]["views"] = [
-                self.views[r["selected"]] for r in history if r["selected"] in self.views
+                self.views[r["selected"]]
+                for r in history
+                if r["selected"] in self.views
             ]
+        if self.integrated:
+            from .crucible_loop import contrast
+
+            final["writer"].update(
+                mode="integrated", distinguishing_test=contrast(history)
+            )
         return final
