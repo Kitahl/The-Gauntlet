@@ -49,3 +49,15 @@ The offline ARC scorer now stores an ordered list of receipts per puzzle in froz
 For same-size tasks the existing path, rays, radial, connected and repair checks can use remaining slots after the original rules leave a mismatch without a prediction. These fallback rules can disagree with each other. All rules share a single budget. A single surviving guess can still be wrong.
 
 Use --trace to inspect the exact candidates, observations and selected actions. In compact mode the Crucible receipt includes a digest of the full receipt and another of the history. These fingerprints detect changes relative to a trusted copy. They do not authenticate authorship. Store the full receipt for replay. Existing merged feedback and game handling remain available without --crucible.
+
+### Opt-in natural-number order transport
+
+Run `python -B -m gauntlet_host.cli merged --crucible --trace --input examples/crucible/order.json --lean ABSOLUTE_LEAN_EXE --slots 2 --seconds 100`. Add `--save FILE` to retain a full receipt. Use `--reopen FILE` with the same packet and compiler to regenerate and check the declaration again.
+
+The closed statement schema `crucible.order.v1` binds 1–12 Nat variables in telescope order (v0, v1, ...), up to 32 ordered premises, and one goal. Each comparison is [op, lhs, rhs] with < or ≤. Operands are variables, natural literals up to 4096, or a variable plus or modulo a positive literal up to 4096. Both operands may be explicitly wrapped in ["Int.ofNat", operand]. No supplied tactics.
+
+1. Try native local proof search first. In the same invocation, `CrucibleRead.read` in foundry/OrderRead.lean exports the elaborated telescope. The adapter checks the exact structural packet, including operand positions and relation signs.
+2. On observed failure, `gauntlet_host.crucible_order.propose(statement)` produces a GENERATED candidate or None. Strict paths require a strict edge. For a variable z in a proved interval [k,k+m) with k divisible by m, the constructor generates a finite certificate z % m + k = z. It handles different windows only with a matching displacement, and tracks each variable/modulus pair independently. The certificate generator is capped at modulus 32 and 260 total interval lines. The planner is incomplete.
+3. Replay the original packet proposition in a clean Init kernel with zero axioms. Candidate generation alone conveys no proof status. Unsupported data, exhausted search and timeout do not refute the goal. No execution or release permission follows.
+
+For an external caller, run the exporter on the original closed theorem type before an unsupported return. Independently check its scope, require exact typed equivalence to the original and replay the proposed proof there. A packet proof cannot establish correctness of a caller's translation. No Tribunal integration or qualification is implied.

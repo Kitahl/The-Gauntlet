@@ -42,13 +42,17 @@ def exchange(request, remaining):
 
 def handoff(packet, receipt, compiler):
     """Bind a checked local declaration to its original term. No authority transfer."""
-    from .crucible import Blueprint
+    from .crucible import build
 
     require(packet["domain"] == "lean" and compiler and receipt["status"] == "VERIFIED")
     final = receipt["final"]
-    adapter = Blueprint(packet["statement"], compiler)
+    adapter = build(packet, compiler, False)
     term = receipt["history"][-1]["selected"]
-    if term == "compose":
+    if isinstance(packet["statement"], dict):
+        adapter.restore(term)
+        require(receipt["history"][-1]["observation"].get("operands") == adapter.expected)
+        require(final["blueprint"] == adapter.plan)
+    elif term == "compose":
         adapter.generate([dict(selected="assumption", observation=dict(state="OBSERVED"))], True)
         require(adapter.plan is not None)
     else:

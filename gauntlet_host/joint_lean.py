@@ -37,10 +37,16 @@ class Lean:
     def declaration(self, tactic):
         return f"theorem originalGoal : {self.target} := by\n  intros\n  {tactic}\n"
 
+    prelude = ""
+
+    def observe(self, stdout):
+        return None
+
     def check(self, tactic, remaining):
         declaration = self.declaration(tactic)
         source = (
             "import Lean\nset_option autoImplicit false\n"
+            + self.prelude
             + declaration
             + f"def frozenTarget : Prop := {self.target}\n"
             + self.replay
@@ -59,13 +65,17 @@ class Lean:
                 raise TimeoutError from exc
         ok = p.returncode == 0 and "FOUNDRY_REPLAY_OK" in p.stdout.splitlines()
         diag = (p.stdout + p.stderr)[-4096:]
-        return dict(
+        result = dict(
             state="VERIFIED" if ok else "OBSERVED" if "⊢" in diag else "UNKNOWN",
             terminal=ok,
             diagnostic=diag,
             source_hash=digest(source),
             proof=declaration if ok else None,
         )
+
+        if self.prelude:
+            result["operand_read"] = self.observe(p.stdout)
+        return result
 
     def finish(self, history, status):
         return dict(

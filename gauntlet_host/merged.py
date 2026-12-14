@@ -150,7 +150,9 @@ def solve(
             raise ValueError("invalid replay request")
         # Reconstruct the permitted tactic locally. Never execute a saved source string.
         selected = replay_record["history"][-1]["selected"]
-        if selected == "compose":
+        if isinstance(packet["statement"], dict):
+            adapter.restore(selected)
+        elif selected == "compose":
             adapter.generate(
                 [dict(selected="assumption", observation=dict(state="OBSERVED"))], True
             )

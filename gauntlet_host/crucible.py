@@ -194,6 +194,10 @@ def build(p, lean, symmetry):
     if p.get("domain") == "lean" and keys == {"domain", "statement"} and lean:
         if len(str(p["statement"])) > 2500:
             raise ValueError("oversized term")
+        if isinstance(p["statement"], dict):
+            from .crucible_order_adapter import OrderBlueprint
+
+            return OrderBlueprint(p["statement"], lean)
         return Blueprint(p["statement"], lean)
     if p.get("domain") == "pairs" and keys - {"candidate"} == {"domain", "max_value", "offsets"}:
         return Pairs(p)
